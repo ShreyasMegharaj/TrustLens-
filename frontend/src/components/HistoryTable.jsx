@@ -2,6 +2,11 @@
 const RISK_BADGE  = { LOW: "badge badge-low", MEDIUM: "badge badge-medium", HIGH: "badge badge-high" };
 const REVIEW_METHOD = { visual_review: "Visual review", compression_only: "JPEG measurements" };
 
+function reviewBadge(record) {
+  if (record.reviewVersion && record.riskLevel !== "MEDIUM") return "badge badge-neutral";
+  return RISK_BADGE[record.riskLevel] || "badge badge-medium";
+}
+
 export default function HistoryTable({ records, onSelect }) {
   if (!records?.length) {
     return (
@@ -75,7 +80,7 @@ export default function HistoryTable({ records, onSelect }) {
                 <td className="px-5 py-3.5 font-body text-faint capitalize">{r.type}</td>
                 {/* Verdict badge */}
                 <td className="px-5 py-3.5">
-                  <span className={RISK_BADGE[r.riskLevel] || "badge badge-medium"}>
+                  <span className={reviewBadge(r)}>
                     {r.label || r.verdict}
                   </span>
                 </td>
@@ -104,7 +109,7 @@ export default function HistoryTable({ records, onSelect }) {
           >
             <div className="flex items-center justify-between gap-2">
               <span className="font-heading font-bold text-ink text-sm truncate max-w-[180px]">{r.filename}</span>
-              <span className={RISK_BADGE[r.riskLevel] || "badge badge-medium"}>
+              <span className={reviewBadge(r)}>
                 {r.label || r.verdict}
               </span>
             </div>

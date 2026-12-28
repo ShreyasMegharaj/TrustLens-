@@ -97,6 +97,7 @@
   .badge-low    { @apply bg-green-100 text-risk-low border-risk-low; box-shadow: 2px 2px 0 #2d7a4f; }
   .badge-medium { @apply bg-amber-100 text-risk-medium border-risk-medium; box-shadow: 2px 2px 0 #b45309; }
   .badge-high   { @apply bg-red-100   text-risk-high   border-risk-high;   box-shadow: 2px 2px 0 #c0392b; }
+  .badge-neutral { @apply bg-muted text-ink; }
 
   /* Paper section divider — dashed pencil line */
   .divider {

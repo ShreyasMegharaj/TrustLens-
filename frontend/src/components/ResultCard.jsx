@@ -9,14 +9,16 @@ const VERDICT_STYLE = {
 export default function ResultCard({ result }) {
   const isPdf = result.type === "pdf" || result.filename?.toLowerCase().endsWith(".pdf");
   const format = isPdf ? "PDF document" : result.type === "video" ? "Video" : "Image";
-  const earlierReview = !result.analysisMode;
+  const earlierReview = !result.reviewVersion;
   const compression = result.ela_details || result.mlRawResponse?.ml?.ela_details;
+  const hasVisibleFinding = result.verdict === "SUSPICIOUS" || result.verdict === "TAMPERED" || result.verdict === "FAKE";
+  const badge = earlierReview || hasVisibleFinding ? (VERDICT_STYLE[result.verdict] || "badge-medium") : "badge-neutral";
 
   return (
     <article className="card p-6 space-y-5 animate-slide-up">
       <div className="space-y-2">
         <p className="font-body text-sm text-faint break-all">{result.filename} · {format}</p>
-        <h2 className={`badge ${VERDICT_STYLE[result.verdict] || "badge-medium"} text-base`}>
+        <h2 className={`badge ${badge} text-base`}>
           {result.label || result.verdict || "Inconclusive"}
         </h2>
         {earlierReview && (

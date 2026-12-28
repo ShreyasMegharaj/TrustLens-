@@ -10,6 +10,7 @@ mongoose.set('bufferCommands', false);
 
 const authRoutes   = require("./routes/auth");
 const verifyRoutes = require("./routes/verify");
+const { geminiKey } = require("./services/forensics");
 
 const app  = express();
 const PORT = process.env.PORT || 5000;
@@ -44,7 +45,12 @@ app.use("/api/auth",   authRoutes);
 app.use("/api/verify", verifyRoutes);
 
 // Health check
-app.get("/health", (_, res) => res.json({ status: "ok", service: "TrustLens Backend v1.0" }));
+app.get("/health", (_, res) => res.json({
+  status: "ok",
+  service: "TrustLens Backend",
+  visionConfigured: Boolean(geminiKey()),
+  revision: process.env.RENDER_GIT_COMMIT?.slice(0, 12),
+}));
 
 // 404 handler
 app.use((_, res) => res.status(404).json({ error: "Route not found" }));

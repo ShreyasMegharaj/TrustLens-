@@ -37,6 +37,7 @@ const VerificationSchema = new mongoose.Schema(
       type: String,
       enum: ["visual_review", "compression_only"],
     },
+    reviewVersion: Number,
     observations: {
       type: [{ _id: false, location: String, finding: String }],
       default: undefined,

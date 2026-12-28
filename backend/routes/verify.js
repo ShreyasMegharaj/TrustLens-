@@ -43,6 +43,7 @@ router.post("/", optionalProtect, upload.single("file"), async (req, res) => {
     if (!error.status) console.error("[Verify] Verification failed:", error.name);
     return res.status(error.status || 500).json({
       error: error.status ? error.message : "Verification failed. Please try again.",
+      ...(error.code && { code: error.code, retryable: error.retryable }),
     });
   }
 });

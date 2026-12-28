@@ -42,10 +42,10 @@ function showReview(title, status = '') {
 }
 
 function showError(error) {
-  showReview('Unable to complete review');
+  showReview(error.code?.startsWith('VISION_') ? 'Visual review unavailable' : 'Unable to complete review');
   get('reviewError').textContent = error.message;
   get('reviewError').hidden = false;
-  get('retry').hidden = !submission || (error.status >= 400 && error.status < 500);
+  get('retry').hidden = !submission || error.retryable === false || (error.status >= 400 && error.status < 500);
   get('edit').hidden = !sourceFile;
 }
 
@@ -211,6 +211,8 @@ async function upload(url, file, source, timeout) {
   if (!response.ok) {
     const error = new Error(data.error || `Review service returned HTTP ${response.status}.`);
     error.status = response.status;
+    error.code = data.code;
+    error.retryable = data.retryable;
     throw error;
   }
   if (!['visual_review', 'compression_only'].includes(data.analysisMode)) {
