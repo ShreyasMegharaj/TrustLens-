@@ -1,7 +1,6 @@
 /* HistoryTable — case ledger / evidence log */
 const RISK_BADGE  = { LOW: "badge badge-low", MEDIUM: "badge badge-medium", HIGH: "badge badge-high" };
-const RISK_LABEL  = { LOW: "Authentic", MEDIUM: "Suspicious", HIGH: "Fraudulent" };
-const BAR_COLOR   = { LOW: "#2d7a4f", MEDIUM: "#b45309", HIGH: "#c0392b" };
+const REVIEW_METHOD = { visual_review: "Visual review", compression_only: "JPEG measurements" };
 
 export default function HistoryTable({ records, onSelect }) {
   if (!records?.length) {
@@ -37,7 +36,7 @@ export default function HistoryTable({ records, onSelect }) {
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b-2 border-dashed border-faint">
-              {["File", "Type", "Verdict", "Confidence", "Date"].map((h) => (
+              {["File", "Type", "Review outcome", "Method", "Date"].map((h) => (
                 <th key={h} className="px-5 py-3 text-left text-xs font-heading font-bold text-faint uppercase tracking-wider">
                   {h}
                 </th>
@@ -77,24 +76,11 @@ export default function HistoryTable({ records, onSelect }) {
                 {/* Verdict badge */}
                 <td className="px-5 py-3.5">
                   <span className={RISK_BADGE[r.riskLevel] || "badge badge-medium"}>
-                    {RISK_LABEL[r.riskLevel] || r.verdict}
+                    {r.label || r.verdict}
                   </span>
                 </td>
-                {/* Confidence bar */}
-                <td className="px-5 py-3.5">
-                  <div className="flex items-center gap-2">
-                    <div className="w-16 h-2.5 border border-ink bg-muted overflow-hidden"
-                      style={{ borderRadius: "2px 4px 2px 3px" }}>
-                      <div
-                        className="h-full"
-                        style={{
-                          width: `${Math.min(r.confidenceScore, 100)}%`,
-                          background: BAR_COLOR[r.riskLevel] || "#b45309",
-                        }}
-                      />
-                    </div>
-                    <span className="font-body text-faint text-xs">{r.confidenceScore?.toFixed(0)}%</span>
-                  </div>
+                <td className="px-5 py-3.5 font-body text-faint">
+                  {REVIEW_METHOD[r.analysisMode] || "Earlier review"}
                 </td>
                 {/* Date */}
                 <td className="px-5 py-3.5 font-body text-faint text-xs whitespace-nowrap">
@@ -119,13 +105,13 @@ export default function HistoryTable({ records, onSelect }) {
             <div className="flex items-center justify-between gap-2">
               <span className="font-heading font-bold text-ink text-sm truncate max-w-[180px]">{r.filename}</span>
               <span className={RISK_BADGE[r.riskLevel] || "badge badge-medium"}>
-                {RISK_LABEL[r.riskLevel] || r.verdict}
+                {r.label || r.verdict}
               </span>
             </div>
             <div className="flex items-center gap-3 text-xs font-body text-faint">
               <span className="capitalize">{r.type}</span>
               <span>&middot;</span>
-              <span>{r.confidenceScore?.toFixed(0)}% confidence</span>
+              <span>{REVIEW_METHOD[r.analysisMode] || "Earlier review"}</span>
               <span>&middot;</span>
               <span>{new Date(r.createdAt).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</span>
             </div>

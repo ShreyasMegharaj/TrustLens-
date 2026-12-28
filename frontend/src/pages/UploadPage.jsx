@@ -7,7 +7,6 @@ const STAGES = {
   idle:       { label: "",                     pct: 0   },
   uploading:  { label: "Uploading evidence...", pct: 0   },
   analyzing:  { label: "Analysing...",          pct: 80  },
-  generating: { label: "Writing AI report...",  pct: 95  },
   done:       { label: "Done",                  pct: 100 },
 };
 
@@ -46,8 +45,6 @@ export default function UploadPage() {
         setProgress(pct);
         if (pct === 100) setStage("analyzing");
       });
-      setStage("generating");
-      await new Promise((r) => setTimeout(r, 800));
       setResult(data);
       setStage("done");
     } catch (err) {
@@ -83,7 +80,7 @@ export default function UploadPage() {
         <div>
           <h1 className="font-heading font-bold text-3xl text-ink">Submit Evidence</h1>
           <p className="font-body text-faint mt-1">
-            Upload a video to detect deepfakes, or a document image to check for tampering.
+            Upload an image or PDF to check for visible signs of editing or AI generation.
           </p>
         </div>
       </div>
@@ -99,7 +96,7 @@ export default function UploadPage() {
             </div>
           </div>
 
-          <UploadZone onFile={handleFile} />
+          <UploadZone onFile={handleFile} disabled={isLoading} />
 
           {/* Selected file info — evidence tag */}
           {file && (
@@ -121,6 +118,7 @@ export default function UploadPage() {
               </div>
               <button
                 onClick={reset}
+                disabled={isLoading}
                 aria-label="Remove file"
                 className="w-7 h-7 border-2 border-ink bg-paper flex items-center justify-center text-ink hover:bg-note-red transition-colors"
                 style={{ borderRadius: "4px 8px 4px 4px" }}>

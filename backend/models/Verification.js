@@ -5,39 +5,48 @@ const VerificationSchema = new mongoose.Schema(
     userId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
-      required: true,
+      required: false, // Allows guest/extension verifications to succeed smoothly
       index: true,
     },
     type: {
       type: String,
-      enum: ["video", "document"],
+      enum: ["image", "document", "pdf", "video"],
+      default: "document",
       required: true,
     },
     filename: {
       type: String,
       required: true,
     },
-    // Raw ML output
+    // Forensic output
     verdict: {
       type: String,
-      enum: ["REAL", "FAKE", "CLEAN", "SUSPICIOUS", "TAMPERED"],
+      enum: ["REAL", "CLEAN", "SUSPICIOUS", "TAMPERED", "FAKE", "INCONCLUSIVE"],
       required: true,
     },
-    // "Deepfake Detected", "Appears Authentic", etc.
+    // "AI-Generated Media Detected", "Document Appears Genuine", etc.
     label: {
       type: String,
       required: true,
     },
     confidenceScore: {
-      type: Number,   // 0–100
-      required: true,
+      type: Number,
+      default: null,
     },
-    // Full ML payload (for debugging / audit trail)
+    analysisMode: {
+      type: String,
+      enum: ["visual_review", "compression_only"],
+    },
+    observations: {
+      type: [{ _id: false, location: String, finding: String }],
+      default: undefined,
+    },
+    // Full ML / Vision payload (for audit trail & debugging)
     mlRawResponse: {
       type: mongoose.Schema.Types.Mixed,
       default: {},
     },
-    // Claude-generated plain-language fraud report
+    // AI-generated plain-language forensic report
     claudeReport: {
       type: String,
       default: "",
@@ -46,7 +55,7 @@ const VerificationSchema = new mongoose.Schema(
     riskLevel: {
       type: String,
       enum: ["LOW", "MEDIUM", "HIGH"],
-      required: true,
+      default: null,
     },
   },
   { timestamps: true }

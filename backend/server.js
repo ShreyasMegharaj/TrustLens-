@@ -31,7 +31,8 @@ app.use(cors({
     if (origin.endsWith(".vercel.app") || ALLOWED_ORIGINS.includes(origin)) {
       return callback(null, true);
     }
-    callback(new Error(`CORS: origin ${origin} not allowed`));
+    if (/^chrome-extension:\/\/[a-p]{32}$/.test(origin)) return callback(null, true);
+    callback(Object.assign(new Error("This origin is not permitted."), { status: 403 }));
   },
   credentials: true,
 }));
@@ -50,6 +51,12 @@ app.use((_, res) => res.status(404).json({ error: "Route not found" }));
 
 // Global error handler
 app.use((err, _req, res, _next) => {
+  if (err.code === "LIMIT_FILE_SIZE") {
+    return res.status(413).json({ error: "The file exceeds the 50 MB upload limit." });
+  }
+  if (err.name === "MulterError") {
+    return res.status(400).json({ error: "Upload a single file using the file field." });
+  }
   console.error("[TrustLens]", err.stack || err.message);
   res.status(err.status || 500).json({ error: err.message || "Internal Server Error" });
 });

@@ -89,7 +89,7 @@ export async function verifyFile(file, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${BASE_URL}/verify`);
-    xhr.timeout = 120_000;
+    xhr.timeout = 150_000;
 
     const token = getToken();
     if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);

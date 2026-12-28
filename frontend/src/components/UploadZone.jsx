@@ -1,25 +1,24 @@
 import { useCallback, useState } from "react";
 
 const ACCEPTED = {
-  video:    [".mp4", ".avi", ".mov", ".mkv", ".webm"],
-  document: [".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp"],
-  all:      [".mp4", ".avi", ".mov", ".mkv", ".webm", ".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp"],
+  document: [".pdf", ".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp"],
+  all:      [".pdf", ".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp"],
 };
 
-const MAX_SIZE = 200 * 1024 * 1024;
+const MAX_SIZE = 50 * 1024 * 1024; // 50 MB
 
-export default function UploadZone({ onFile }) {
+export default function UploadZone({ onFile, disabled = false }) {
   const [dragging, setDragging] = useState(false);
   const [error,    setError]    = useState("");
 
   const validate = (file) => {
     const ext = "." + file.name.split(".").pop().toLowerCase();
     if (!ACCEPTED.all.includes(ext)) {
-      setError(`Unsupported format: ${ext}. Please upload a video or image file.`);
+      setError(`Unsupported format: ${ext}. Please upload a PDF document, receipt, or image file.`);
       return false;
     }
     if (file.size > MAX_SIZE) {
-      setError("File is too large. Maximum size is 200 MB.");
+      setError("File is too large. Maximum size is 50 MB.");
       return false;
     }
     setError("");
@@ -27,9 +26,9 @@ export default function UploadZone({ onFile }) {
   };
 
   const handleFile = useCallback((file) => {
-    if (!file) return;
+    if (!file || disabled) return;
     if (validate(file)) onFile(file);
-  }, [onFile]);
+  }, [disabled, onFile]);
 
   const onDrop     = (e) => { e.preventDefault(); setDragging(false); handleFile(e.dataTransfer.files[0]); };
   const onDragOver  = (e) => { e.preventDefault(); setDragging(true);  };
@@ -54,16 +53,16 @@ export default function UploadZone({ onFile }) {
         <div className={`w-16 h-16 rounded-full border-2 border-ink flex items-center justify-center transition-all duration-200
           ${dragging ? "bg-note-blue shadow-hard-blue" : "bg-note-yellow shadow-hard"}`}>
           {dragging ? (
-            /* Downward arrow when dragging */
             <svg className="w-8 h-8 text-brand" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
               <path d="M12 5v14M5 12l7 7 7-7"/>
             </svg>
           ) : (
-            /* Upload cloud icon */
             <svg className="w-8 h-8 text-ink" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
-              <polyline points="17 8 12 3 7 8"/>
-              <line x1="12" y1="3" x2="12" y2="15"/>
+              <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="16" y1="13" x2="8" y2="13"/>
+              <line x1="16" y1="17" x2="8" y2="17"/>
+              <polyline points="10 9 9 9 8 9"/>
             </svg>
           )}
         </div>
@@ -71,7 +70,7 @@ export default function UploadZone({ onFile }) {
         {/* Main text */}
         <div className="text-center space-y-1">
           <p className="font-heading font-bold text-lg text-ink">
-            {dragging ? "Drop evidence here!" : "Drop evidence here"}
+            {dragging ? "Drop document or image here!" : "Drop evidence here"}
           </p>
           <p className="font-body text-sm text-faint">
             or <span className="text-brand underline underline-offset-2">click to browse files</span>
@@ -85,33 +84,30 @@ export default function UploadZone({ onFile }) {
 
         {/* Format chips as evidence tags */}
         <div className="flex flex-wrap justify-center gap-2">
-          {["MP4", "AVI", "MOV", "JPG", "PNG", "WEBP"].map((fmt) => (
+          {["PDF", "JPG", "PNG", "WEBP", "RECEIPTS"].map((fmt) => (
             <span key={fmt} className="label-tag text-xs">
               {fmt}
             </span>
           ))}
         </div>
 
-        <p className="text-xs text-faint font-body">Max 200 MB &middot; Videos or document images</p>
+        <p className="text-xs text-faint font-body">Max 50 MB &middot; PDF documents, receipts, or images</p>
       </label>
 
       <input
         id="file-input"
         type="file"
-        className="sr-only"
-        accept={ACCEPTED.all.join(",")}
+        accept=".pdf,.jpg,.jpeg,.png,.webp,.bmp,.tiff"
+        disabled={disabled}
         onChange={onInputChange}
+        className="sr-only"
       />
 
       {error && (
-        <div className="flex items-center gap-2 p-3 bg-note-red border-2 border-risk-high animate-fade-in"
-          style={{ borderRadius: "6px 12px 6px 6px" }}>
-          <svg className="w-4 h-4 shrink-0 text-risk-high" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-            <circle cx="12" cy="12" r="10"/>
-            <line x1="12" y1="8" x2="12" y2="12"/>
-            <circle cx="12" cy="16" r="0.5" fill="currentColor"/>
-          </svg>
-          <p className="text-sm font-body text-risk-high">{error}</p>
+        <div className="flex items-center gap-2 text-risk-high text-xs font-heading font-bold bg-red-50 border-2 border-risk-high p-3"
+          style={{ borderRadius: "4px 8px 4px 6px" }}>
+          <span>&#9888;</span>
+          <span>{error}</span>
         </div>
       )}
     </div>

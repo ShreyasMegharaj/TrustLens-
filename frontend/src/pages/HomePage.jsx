@@ -5,12 +5,12 @@ const FEATURES = [
   {
     icon: (
       <svg className="w-7 h-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-        <path d="M15 10l4.553-2.276A1 1 0 0121 8.723v6.554a1 1 0 01-1.447.894L15 14v-4zm-2 6H4a2 2 0 01-2-2V6a2 2 0 012-2h9a2 2 0 012 2v8a2 2 0 01-2 2z"/>
+        <path d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/>
       </svg>
     ),
-    emoji: "🎬",
-    title:  "Deepfake Video Detection",
-    desc:   "ResNeXt50 model analyses 16 frames per video, spotting face-swap and synthesis artefacts.",
+    emoji: "🔍",
+    title:  "Image Review",
+    desc:   "Gemini examines visible features that could indicate synthetic generation or editing.",
     bg:     "bg-note-blue",
     rot:    "-rotate-1",
   },
@@ -22,8 +22,8 @@ const FEATURES = [
       </svg>
     ),
     emoji: "📄",
-    title:  "Document Tampering (ELA)",
-    desc:   "Error Level Analysis reveals pixel-level inconsistencies from copy-paste edits or forgery.",
+    title:  "Receipt & Document Review",
+    desc:   "Review PDF pages and images for visible differences in text, layout, and print quality.",
     bg:     "bg-note-yellow",
     rot:    "rotate-1",
   },
@@ -35,14 +35,14 @@ const FEATURES = [
       </svg>
     ),
     emoji: "🤖",
-    title:  "AI Fraud Report",
-    desc:   "Gemini AI translates raw ML scores into a plain-language report anyone can understand.",
+    title:  "AI Forensic Reports",
+    desc:   "See where the model observed an irregularity and what limits the review.",
     bg:     "bg-note-green",
     rot:    "-rotate-0.5",
   },
 ];
 
-const TRUST_CHIPS = ["ResNeXt50 Model", "ELA Forensics", "Gemini AI Reports", "Evidence Logging"];
+const TRUST_CHIPS = ["Images & PDFs", "Screenshot Cropping", "JPEG Measurements", "Review History"];
 
 const EXT_STEPS = [
   { num: "1", label: "Download the zip", icon: "⬇️" },
@@ -70,14 +70,14 @@ export default function HomePage() {
         {/* Main heading on a ruled paper look */}
         <div className="relative inline-block">
           <h1 className="font-heading font-bold text-5xl sm:text-6xl text-ink leading-tight">
-            Detect Deepfakes.{" "}
-            <span className="underline-sketch text-brand">Expose Fraud.</span>
+            Review Images and Documents{" "}
+            <span className="underline-sketch text-brand">for Signs of Editing.</span>
           </h1>
         </div>
 
         <p className="font-body text-lg text-faint max-w-2xl mx-auto leading-relaxed">
-          TrustLens combines a trained ResNeXt50 model, Error Level Analysis, and Gemini AI to verify
-          videos and documents in seconds &mdash; with a plain-language report anyone can understand.
+          TrustLens combines Multimodal Vision AI, Error Level Analysis (ELA), and Gemini AI to verify
+          documents, receipts, invoices, and images in seconds &mdash; with a plain-language audit report anyone can understand.
         </p>
 
         {/* CTA buttons */}
@@ -192,8 +192,8 @@ export default function HomePage() {
                 Verify right from your browser
               </h2>
               <p className="font-body text-faint leading-relaxed">
-                The TrustLens extension lets you right-click any video or image on the web and instantly
-                check it for deepfakes &amp; tampering — no tab switching needed.
+                  Click TrustLens, drag around the area you want to review, and submit the crop.
+                  To review the original web image, right-click it and choose Check with TrustLens.
               </p>
             </div>
           </div>
@@ -252,7 +252,7 @@ export default function HomePage() {
             Ready to verify something?
           </h2>
           <p className="font-body text-faint">
-            Upload any video or document image and get a result in under a minute.
+            Upload an image or PDF for a visual review.
           </p>
           <Link to={user ? "/upload" : "/signup"} className="btn-primary px-8 py-3.5 text-base inline-flex mx-auto">
             Open a Case &rarr;

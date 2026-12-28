@@ -1,24 +1,23 @@
 const multer = require("multer");
 const path   = require("path");
 
-const ALLOWED_VIDEO = [".mp4", ".avi", ".mov", ".mkv", ".webm"];
 const ALLOWED_IMAGE = [".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp"];
-const ALL_ALLOWED   = [...ALLOWED_VIDEO, ...ALLOWED_IMAGE];
+const ALLOWED_DOC   = [".pdf"];
+const ALL_ALLOWED   = [...ALLOWED_IMAGE, ...ALLOWED_DOC];
 
-// Use memory storage — we stream bytes to the ML service, no disk needed
+// Use memory storage — we stream bytes to the ML service / Gemini Vision, no disk needed
 const storage = multer.memoryStorage();
 
 const upload = multer({
   storage,
-  limits: { fileSize: 200 * 1024 * 1024 }, // 200 MB
+  limits: { fileSize: 50 * 1024 * 1024 }, // 50 MB (plenty for high-res images and documents)
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
     if (ALL_ALLOWED.includes(ext)) {
       cb(null, true);
     } else {
-      // multer v2: pass an error with status for proper HTTP response
       const err = new Error(
-        `Unsupported file type: ${ext}. Allowed: ${ALL_ALLOWED.join(", ")}`
+        `Unsupported file type: ${ext}. Allowed formats: ${ALL_ALLOWED.join(", ")}`
       );
       err.status = 400;
       cb(err, false);
@@ -26,4 +25,4 @@ const upload = multer({
   },
 });
 
-module.exports = { upload, ALLOWED_VIDEO, ALLOWED_IMAGE };
+module.exports = { upload, ALLOWED_IMAGE, ALLOWED_DOC, ALL_ALLOWED };

@@ -14,10 +14,10 @@ function Spinner({ size = 5 }) {
 }
 
 const STAT_STYLE = [
-  { bg: "bg-paper",     label: "Total Cases" },
-  { bg: "bg-note-red",  label: "Fraudulent" },
-  { bg: "bg-note-yellow", label: "Suspicious" },
-  { bg: "bg-note-green",  label: "Authentic" },
+  { bg: "bg-paper", label: "Reviews on this page" },
+  { bg: "bg-note-yellow", label: "Possible manipulation" },
+  { bg: "bg-note-green", label: "No clear signs" },
+  { bg: "bg-muted", label: "Inconclusive" },
 ];
 
 export default function HistoryPage() {
@@ -59,10 +59,10 @@ export default function HistoryPage() {
   };
 
   const statValues = [
-    pagination.total,
-    records.filter(r => r.riskLevel === "HIGH").length,
-    records.filter(r => r.riskLevel === "MEDIUM").length,
-    records.filter(r => r.riskLevel === "LOW").length,
+    records.length,
+    records.filter(r => r.analysisMode && r.verdict === "SUSPICIOUS").length,
+    records.filter(r => r.analysisMode && r.verdict === "CLEAN").length,
+    records.filter(r => r.verdict === "INCONCLUSIVE").length,
   ];
 
   return (

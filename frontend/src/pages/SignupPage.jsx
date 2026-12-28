@@ -86,7 +86,7 @@ export default function SignupPage() {
             </svg>
           </div>
           <h1 className="font-heading font-bold text-3xl text-ink">Create Account</h1>
-          <p className="font-body text-faint">Start detecting deepfakes and document fraud</p>
+          <p className="font-body text-faint">Review images and documents and save your results.</p>
         </div>
 
         {/* Form card */}

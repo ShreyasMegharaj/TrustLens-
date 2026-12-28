@@ -1,381 +1,361 @@
-/**
- * TrustLens Extension — Popup Logic
- * ════════════════════════════════════════════════════════════════════════════
- * Flow:
- *   1. Popup opens (user clicked extension icon)
- *   2. Check if a pending image URL exists (from right-click context menu)
- *      → YES: analyze that image URL
- *      → NO:  capture a screenshot of the current tab and analyze it
- *   3. Show loading animation while capturing + sending to ML service
- *   4. Render result card: verdict, confidence, signal details, report
- *   5. "View History" opens the TrustLens website history page
- * ════════════════════════════════════════════════════════════════════════════
- */
-
 'use strict';
 
-// ── Defaults (override in Settings panel or when deploying) ─────────────────
 const DEFAULTS = {
+  backendUrl: 'https://trustlens-backend-75mv.onrender.com/api',
   mlServiceUrl: 'https://trustlens-ml-cm23.onrender.com',
-  websiteUrl:   'https://frontend-gilt-pi-88.vercel.app',
+  websiteUrl: 'https://frontend-gilt-pi-88.vercel.app',
 };
 
-const LEGACY_BAD_SETTINGS = {
-  mlServiceUrl: new Set([
-    'http://localhost:5001',
-    'https://trustlens-ml.onrender.com',
-  ]),
-  websiteUrl: new Set([
-    'http://localhost:5173',
-    'https://frontend-rhid6kx7h-shreyasmegharaj2-2447s-projects.vercel.app',
-  ]),
+const imageExtensions = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/bmp': 'bmp',
+  'image/tiff': 'tiff',
 };
+const get = (id) => document.getElementById(id);
+const image = get('sourceImage');
+const surface = get('surface');
+const selection = get('selection');
+const coordinateInputs = {
+  x: get('cropX'), y: get('cropY'), width: get('cropWidth'), height: get('cropHeight'),
+};
+let settings;
+let sourceFile;
+let screenshot = false;
+let crop;
+let drag;
+let submission;
+let previewUrl;
 
-// ── State helpers ────────────────────────────────────────────────────────────
-function showState(id) {
-  ['stateCapturing', 'stateAnalyzing', 'stateResult', 'stateError']
-    .forEach(s => document.getElementById(s).classList.toggle('hidden', s !== id));
+function showEditor() {
+  get('review').hidden = true;
+  get('editor').hidden = false;
 }
 
-function setStatus(msg) {
-  const el = document.getElementById('stateCapturingMsg');
-  if (el) el.textContent = msg;
+function showReview(title, status = '') {
+  get('editor').hidden = true;
+  get('review').hidden = false;
+  get('reviewTitle').textContent = title;
+  get('status').textContent = status;
+  for (const id of ['result', 'reviewError', 'history', 'retry', 'edit']) get(id).hidden = true;
 }
 
-// ── Storage helpers ──────────────────────────────────────────────────────────
-function getSettings() {
-  return new Promise(resolve => {
-    chrome.storage.sync.get(['mlServiceUrl', 'websiteUrl'], data => {
-      const savedMlUrl = (data.mlServiceUrl || '').replace(/\/$/, '');
-      const savedWebUrl = (data.websiteUrl || '').replace(/\/$/, '');
-      const mlServiceUrl = !savedMlUrl || LEGACY_BAD_SETTINGS.mlServiceUrl.has(savedMlUrl)
-        ? DEFAULTS.mlServiceUrl
-        : savedMlUrl;
-      const websiteUrl = !savedWebUrl || LEGACY_BAD_SETTINGS.websiteUrl.has(savedWebUrl)
-        ? DEFAULTS.websiteUrl
-        : savedWebUrl;
-
-      if (mlServiceUrl !== savedMlUrl || websiteUrl !== savedWebUrl) {
-        chrome.storage.sync.set({ mlServiceUrl, websiteUrl });
-      }
-
-      resolve({
-        mlServiceUrl,
-        websiteUrl,
-      });
-    });
-  });
+function showError(error) {
+  showReview('Unable to complete review');
+  get('reviewError').textContent = error.message;
+  get('reviewError').hidden = false;
+  get('retry').hidden = !submission || (error.status >= 400 && error.status < 500);
+  get('edit').hidden = !sourceFile;
 }
 
-// ── dataURL ↔ Blob helpers ───────────────────────────────────────────────────
-function dataUrlToBlob(dataUrl) {
-  const [header, b64] = dataUrl.split(',');
-  const mime  = header.match(/:(.*?);/)[1];
-  const bytes = atob(b64);
-  const buf   = new Uint8Array(bytes.length);
-  for (let i = 0; i < bytes.length; i++) buf[i] = bytes.charCodeAt(i);
-  return new Blob([buf], { type: mime });
-}
-
-function blobToDataUrl(blob) {
-  return new Promise(resolve => {
-    const r = new FileReader();
-    r.onloadend = () => resolve(r.result);
-    r.readAsDataURL(blob);
-  });
-}
-
-// ── Core: send image blob to ML service ─────────────────────────────────────
-async function analyzeBlob(blob, filename, dataUrl) {
-  const { mlServiceUrl } = await getSettings();
-  const form = new FormData();
-  form.append('file', blob, filename);
-
-  // Hard 30-second timeout — prevents the popup from hanging if Render is slow
-  const controller = new AbortController();
-  const timeoutId  = setTimeout(() => controller.abort(), 30_000);
-
-  try {
-    const res = await fetch(`${mlServiceUrl}/analyze/document`, {
-      method: 'POST',
-      body:   form,
-      signal: controller.signal,
-    });
-
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(`ML service (${res.status}): ${errBody.error || res.statusText}`);
-    }
-
-    return res.json();
-  } catch (err) {
-    if (err.name === 'AbortError') {
-      throw new Error('ML service timed out (30s). It may be waking up — please retry in 30 seconds.');
-    }
-    throw err;
-  } finally {
-    clearTimeout(timeoutId);
+function normalizedUrl(value) {
+  const url = new URL(value);
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error('Enter an HTTP or HTTPS address without credentials, a query, or a fragment.');
   }
+  return url.href.replace(/\/+$/, '');
 }
 
-// ── Wake-up ping: hit /health to warm up the Render ML service ───────────────
-async function wakeUpMlService(mlServiceUrl) {
-  try {
-    await fetch(`${mlServiceUrl}/health`, { method: 'GET', signal: AbortSignal.timeout(25_000) });
-  } catch (_) {
-    // Ignore — if the ping fails we still try the actual analysis
-  }
+function updateLinks() {
+  get('openSite').href = settings.websiteUrl;
+  get('history').href = `${settings.websiteUrl}/history`;
 }
 
-// ── Compress screenshot dataURL to JPEG for faster upload ────────────────────
-function compressDataUrl(dataUrl, maxDim = 1280, quality = 0.82) {
-  return new Promise(resolve => {
-    const img = new Image();
-    img.onload = () => {
-      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-      const w = Math.round(img.width  * scale);
-      const h = Math.round(img.height * scale);
-      const canvas = document.createElement('canvas');
-      canvas.width  = w;
-      canvas.height = h;
-      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-      resolve(canvas.toDataURL('image/jpeg', quality));
-    };
-    img.src = dataUrl;
-  });
-}
-
-// ── Show result card ─────────────────────────────────────────────────────────
-function showResult(mlResult, dataUrl) {
-  showState('stateResult');
-
-  const verdict    = mlResult.verdict || 'SUSPICIOUS';
-  const confidence = mlResult.confidence_score ?? 0;
-  const elaScore   = mlResult.ela_score ?? 0;
-  const details    = mlResult.ela_details ?? {};
-
-  // ── Thumbnail ──────────────────────────────────────────────────────────────
-  document.getElementById('thumbImg').src = dataUrl;
-
-  // ── Color theme mapping ────────────────────────────────────────────────────
-  let colorKey, emoji, label;
-  if (verdict === 'CLEAN') {
-    colorKey = 'clean'; emoji = '✅'; label = 'Appears Authentic';
-  } else if (verdict === 'SUSPICIOUS') {
-    colorKey = 'suspicious'; emoji = '⚠️'; label = 'Suspicious — Possible Tampering';
-  } else {
-    colorKey = 'tampered'; emoji = '🚨'; label = 'Tampered / AI-Generated';
-  }
-
-  // Overlay tint on thumbnail
-  const overlay = document.getElementById('thumbOverlay');
-  overlay.className = `thumb-overlay overlay-${colorKey}`;
-
-  // Corner emoji badge
-  document.getElementById('thumbCornerBadge').textContent = emoji;
-
-  // ── Verdict badge ──────────────────────────────────────────────────────────
-  const badge = document.getElementById('verdictBadge');
-  badge.className = `verdict-badge badge-${colorKey}`;
-  badge.innerHTML = `
-    <span class="badge-emoji">${emoji}</span>
-    <span class="badge-text">${label}</span>
-  `;
-
-  // ── Confidence bar ─────────────────────────────────────────────────────────
-  document.getElementById('confVal').textContent = `${Math.round(confidence)}%`;
-  setTimeout(() => {
-    const bar = document.getElementById('confBar');
-    bar.style.width = `${Math.min(confidence, 100)}%`;
-    bar.className = `conf-bar bar-${colorKey}`;
-  }, 80);
-
-  // ── ELA signal details ─────────────────────────────────────────────────────
-  const signalEntries = Object.entries(details).filter(([, v]) => typeof v === 'number');
-  if (signalEntries.length > 0) {
-    document.getElementById('signalsSection').classList.remove('hidden');
-    const list = document.getElementById('signalsList');
-    list.innerHTML = signalEntries.map(([k, v]) => `
-      <div class="signal-row">
-        <span class="signal-name">${k.replace(/_/g, ' ')}</span>
-        <span class="signal-val">${v.toFixed(4)}</span>
-      </div>
-    `).join('');
-  }
-
-  // ── Plain-language report ──────────────────────────────────────────────────
-  let report = '';
-  if (verdict === 'CLEAN') {
-    report = `No significant signs of AI generation or tampering detected. Image compression history appears consistent. ELA Score: ${elaScore.toFixed(2)}.`;
-  } else if (verdict === 'SUSPICIOUS') {
-    report = `Anomalies detected that may indicate editing or AI generation. Some regions show inconsistent compression. ELA Score: ${elaScore.toFixed(2)}.`;
-  } else {
-    report = `Strong evidence of AI generation or digital tampering found. Multiple forensic signals indicate manipulation. ELA Score: ${elaScore.toFixed(2)}.`;
-  }
-  document.getElementById('reportText').textContent = report;
-
-  // ── Update history link ────────────────────────────────────────────────────
-  updateLinks();
-}
-
-// ── Main: capture screenshot + analyze ──────────────────────────────────────
-async function captureAndAnalyze() {
-  showState('stateCapturing');
-  setStatus('📸 Capturing screenshot…');
-
-  try {
-    const { mlServiceUrl } = await getSettings();
-
-    // 1. Capture the active tab
-    const dataUrlRaw = await chrome.tabs.captureVisibleTab(null, { format: 'png' });
-
-    // 2. Compress for faster upload (PNG screenshots can be 3–5 MB)
-    setStatus('🗜 Compressing image…');
-    const dataUrl = await compressDataUrl(dataUrlRaw, 1280, 0.82);
-
-    // 3. Wake up the ML service if it's sleeping on Render
-    setStatus('⚡ Warming up AI service…');
-    await wakeUpMlService(mlServiceUrl);
-
-    // 4. Show analyzing state with preview
-    document.getElementById('previewImg').src = dataUrl;
-    showState('stateAnalyzing');
-
-    // 5. Convert to blob and analyze
-    const blob     = dataUrlToBlob(dataUrl);
-    const mlResult = await analyzeBlob(blob, 'screenshot.jpg', dataUrl);
-
-    showResult(mlResult, dataUrl);
-
-  } catch (err) {
-    showError(err);
-  }
-}
-
-// ── Alternate: analyze a specific image URL (from context menu) ──────────────
-async function analyzeImageUrl(imageUrl) {
-  showState('stateCapturing');
-  setStatus('📥 Fetching image…');
-
-  try {
-    const { mlServiceUrl } = await getSettings();
-
-    const response = await fetch(imageUrl);
-    if (!response.ok) throw new Error(`Cannot fetch image (${response.status})`);
-    const blob    = await response.blob();
-    const dataUrl = await blobToDataUrl(blob);
-
-    // Wake up ML service in parallel with UI update
-    setStatus('⚡ Warming up AI service…');
-    await wakeUpMlService(mlServiceUrl);
-
-    document.getElementById('previewImg').src = dataUrl;
-    showState('stateAnalyzing');
-
-    const mlResult = await analyzeBlob(blob, 'image.jpg', dataUrl);
-    showResult(mlResult, dataUrl);
-
-  } catch (err) {
-    showError(err);
-  }
-}
-
-// ── Error display ────────────────────────────────────────────────────────────
-function showError(err) {
-  showState('stateError');
-
-  const isNetwork = err.message.includes('fetch') ||
-                    err.message.includes('NetworkError') ||
-                    err.message.includes('Failed to fetch') ||
-                    err.message.includes('ERR_CONNECTION');
-
-  document.getElementById('errTitle').textContent = isNetwork
-    ? 'Cannot Reach ML Service' : 'Analysis Failed';
-
-  document.getElementById('errMsg').textContent = isNetwork
-    ? 'Make sure the TrustLens ML service is running. ' +
-      'Go to Settings → update the ML Service URL to your deployed Render URL.'
-    : err.message;
-}
-
-// ── Update footer / history links ────────────────────────────────────────────
-async function updateLinks() {
-  const { websiteUrl } = await getSettings();
-  document.getElementById('historyLink').href = `${websiteUrl}/history`;
-  document.getElementById('openSite').href    = websiteUrl;
-}
-
-// ── Settings panel ────────────────────────────────────────────────────────────
-document.getElementById('settingsBtn').addEventListener('click', () => {
-  const panel = document.getElementById('settingsPanel');
-  const isOpen = !panel.classList.contains('hidden');
-  panel.classList.toggle('hidden', isOpen);
-
-  if (!isOpen) {
-    // Populate current values when opening
-    chrome.storage.sync.get(['mlServiceUrl', 'websiteUrl'], data => {
-      document.getElementById('inputMlUrl').value = data.mlServiceUrl || DEFAULTS.mlServiceUrl;
-      document.getElementById('inputWebUrl').value = data.websiteUrl  || DEFAULTS.websiteUrl;
-    });
-  }
+get('settingsButton').addEventListener('click', () => {
+  if (!settings) return;
+  for (const key of Object.keys(DEFAULTS)) get(key).value = settings[key];
+  get('settingsError').hidden = true;
+  get('settings').showModal();
 });
-
-document.getElementById('cancelSettings').addEventListener('click', () => {
-  document.getElementById('settingsPanel').classList.add('hidden');
-});
-
-document.getElementById('saveSettings').addEventListener('click', () => {
-  const mlUrl  = document.getElementById('inputMlUrl').value.trim() || DEFAULTS.mlServiceUrl;
-  const webUrl = document.getElementById('inputWebUrl').value.trim() || DEFAULTS.websiteUrl;
-
-  chrome.storage.sync.set({ mlServiceUrl: mlUrl, websiteUrl: webUrl }, () => {
-    document.getElementById('settingsPanel').classList.add('hidden');
+get('cancelSettings').addEventListener('click', () => get('settings').close());
+get('settingsForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    const updated = Object.fromEntries(Object.keys(DEFAULTS).map((key) => [key, normalizedUrl(get(key).value)]));
+    if (!updated.backendUrl.endsWith('/api')) updated.backendUrl += '/api';
+    await chrome.storage.sync.set(updated);
+    settings = updated;
     updateLinks();
+    get('settings').close();
+  } catch (error) {
+    get('settingsError').textContent = error.message;
+    get('settingsError').hidden = false;
+  }
+});
 
-    // Brief flash of the save button
-    const btn = document.getElementById('saveSettings');
-    btn.textContent = '✓ Saved!';
-    setTimeout(() => { btn.textContent = 'Save'; }, 1500);
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const imageBounds = () => ({ x: 0, y: 0, width: image.naturalWidth, height: image.naturalHeight });
+
+function setCrop(next) {
+  crop = next;
+  selection.hidden = !next;
+  get('clearCrop').disabled = !next;
+  get('analyze').disabled = !next;
+
+  if (next) {
+    const bounds = imageBounds();
+    selection.style.left = `${100 * next.x / bounds.width}%`;
+    selection.style.top = `${100 * next.y / bounds.height}%`;
+    selection.style.width = `${100 * next.width / bounds.width}%`;
+    selection.style.height = `${100 * next.height / bounds.height}%`;
+  }
+  for (const [key, input] of Object.entries(coordinateInputs)) {
+    input.value = next?.[key] ?? '';
+  }
+}
+
+get('fullImage').addEventListener('click', () => setCrop(imageBounds()));
+get('clearCrop').addEventListener('click', () => setCrop(undefined));
+for (const [key, input] of Object.entries(coordinateInputs)) {
+  input.addEventListener('change', () => {
+    const bounds = imageBounds();
+    const next = { ...(crop || bounds) };
+    if (Number.isFinite(input.valueAsNumber)) next[key] = Math.round(input.valueAsNumber);
+    next.x = clamp(next.x, 0, bounds.width - 1);
+    next.y = clamp(next.y, 0, bounds.height - 1);
+    next.width = clamp(next.width, 1, bounds.width - next.x);
+    next.height = clamp(next.height, 1, bounds.height - next.y);
+    setCrop(next);
   });
+}
+
+function imagePoint(event) {
+  const rect = image.getBoundingClientRect();
+  return {
+    x: Math.round(clamp((event.clientX - rect.left) / rect.width, 0, 1) * image.naturalWidth),
+    y: Math.round(clamp((event.clientY - rect.top) / rect.height, 0, 1) * image.naturalHeight),
+  };
+}
+
+surface.addEventListener('pointerdown', (event) => {
+  if (!screenshot || drag || event.button !== 0) return;
+  drag = {
+    id: event.pointerId, start: imagePoint(event), original: crop,
+    corner: event.target.dataset.corner, move: event.target === selection,
+  };
+  surface.setPointerCapture(event.pointerId);
+  event.preventDefault();
 });
 
-// ── Signal details toggle ─────────────────────────────────────────────────────
-document.getElementById('signalsToggle').addEventListener('click', () => {
-  const body  = document.getElementById('signalsBody');
-  const arrow = document.querySelector('.toggle-arrow');
-  const isOpen = !body.classList.contains('hidden');
-  body.classList.toggle('hidden', isOpen);
-  arrow.classList.toggle('open', !isOpen);
+function updateDrag(event) {
+  if (drag?.id !== event.pointerId) return;
+  const { start, original, corner, move } = drag;
+  const point = imagePoint(event);
+  const dx = point.x - start.x;
+  const dy = point.y - start.y;
+  const bounds = imageBounds();
+
+  if (corner) {
+    let { x, y, width, height } = original;
+    const right = x + width;
+    const bottom = y + height;
+    if (corner.endsWith('w')) x = clamp(x + dx, 0, right - 1);
+    if (corner.startsWith('n')) y = clamp(y + dy, 0, bottom - 1);
+    width = corner.endsWith('w') ? right - x : clamp(width + dx, 1, bounds.width - x);
+    height = corner.startsWith('n') ? bottom - y : clamp(height + dy, 1, bounds.height - y);
+    setCrop({ x, y, width, height });
+  } else if (move) {
+    setCrop({
+      ...original,
+      x: clamp(original.x + dx, 0, bounds.width - original.width),
+      y: clamp(original.y + dy, 0, bounds.height - original.height),
+    });
+  } else if (dx && dy) {
+    setCrop({ x: Math.min(start.x, point.x), y: Math.min(start.y, point.y), width: Math.abs(dx), height: Math.abs(dy) });
+  } else {
+    setCrop(original);
+  }
+}
+
+surface.addEventListener('pointermove', updateDrag);
+surface.addEventListener('pointerup', (event) => {
+  updateDrag(event);
+  if (drag?.id === event.pointerId) drag = undefined;
+});
+surface.addEventListener('lostpointercapture', (event) => {
+  if (drag?.id !== event.pointerId) return;
+  setCrop(drag.original);
+  drag = undefined;
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || get('settings').open || get('editor').hidden || !screenshot) return;
+  if (drag) {
+    const { id, original } = drag;
+    drag = undefined;
+    surface.releasePointerCapture(id);
+    setCrop(original);
+  } else {
+    setCrop(undefined);
+  }
 });
 
-// ── Retry buttons ─────────────────────────────────────────────────────────────
-document.getElementById('reanalyzeBtn').addEventListener('click', captureAndAnalyze);
-document.getElementById('retryBtn').addEventListener('click', captureAndAnalyze);
+async function cropFile() {
+  const { x, y, width, height } = crop;
+  if (!x && !y && width === image.naturalWidth && height === image.naturalHeight) return sourceFile;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext('2d').drawImage(image, x, y, width, height, 0, 0, width, height);
+  const png = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!png) throw new Error('Could not save this crop. Try selecting a smaller area.');
+  return new File([png], 'screenshot-crop.png', { type: png.type });
+}
 
-document.getElementById('errSettingsBtn').addEventListener('click', () => {
-  document.getElementById('settingsPanel').classList.remove('hidden');
-  chrome.storage.sync.get(['mlServiceUrl', 'websiteUrl'], data => {
-    document.getElementById('inputMlUrl').value = data.mlServiceUrl || DEFAULTS.mlServiceUrl;
-    document.getElementById('inputWebUrl').value = data.websiteUrl  || DEFAULTS.websiteUrl;
-  });
-});
+async function upload(url, file, source, timeout) {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('source', source);
+  const response = await fetch(url, { method: 'POST', body: form, signal: AbortSignal.timeout(timeout) });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.error || `Review service returned HTTP ${response.status}.`);
+    error.status = response.status;
+    throw error;
+  }
+  if (!['visual_review', 'compression_only'].includes(data.analysisMode)) {
+    throw new Error('The connected analysis service needs the current TrustLens backend release.');
+  }
+  return data;
+}
 
-// ══ Initialise ════════════════════════════════════════════════════════════════
-document.addEventListener('DOMContentLoaded', async () => {
-  await updateLinks();
-
-  // Check for a pending image URL from a right-click context menu action
-  // (timestamp check prevents stale data from being used)
-  chrome.storage.local.get(['pendingImageUrl', 'pendingMode', 'pendingTimestamp'], data => {
-    const isRecent = data.pendingTimestamp && (Date.now() - data.pendingTimestamp) < 15_000;
-
-    if (data.pendingImageUrl && data.pendingMode === 'image_url' && isRecent) {
-      // Clear the pending data immediately to avoid re-use
-      chrome.storage.local.remove(['pendingImageUrl', 'pendingMode', 'pendingTimestamp']);
-      analyzeImageUrl(data.pendingImageUrl);
-    } else {
-      // Default: take a screenshot of the current tab
-      captureAndAnalyze();
+async function analyze(file) {
+  const source = screenshot ? 'screenshot' : 'web_image';
+  try {
+    return await upload(`${settings.backendUrl}/verify`, file, source, 150_000);
+  } catch (error) {
+    if (screenshot || !/\.jpe?g$/i.test(file.name) || (error.status > 0 && error.status < 500)) throw error;
+    try {
+      return await upload(`${settings.mlServiceUrl}/analyze/document`, file, source, 30_000);
+    } catch {
+      throw error;
     }
+  }
+}
+
+function renderResult(data) {
+  showReview(data.label || 'Inconclusive');
+  get('report').textContent = data.claudeReport || data.report || '';
+  const findings = (data.observations || []).map(({ location, finding }) => {
+    const item = document.createElement('li');
+    item.textContent = `${location} · ${finding}`;
+    return item;
   });
+  get('findings').replaceChildren(...findings);
+  get('findings').hidden = findings.length === 0;
+
+  const measurements = Object.entries(data.ela_details || {}).filter(([, value]) => Number.isFinite(value));
+  get('signalList').replaceChildren(...measurements.flatMap(([name, value]) => {
+    const term = document.createElement('dt');
+    const description = document.createElement('dd');
+    term.textContent = name.replaceAll('_', ' ');
+    description.textContent = value.toFixed(3);
+    return [term, description];
+  }));
+  get('signals').hidden = measurements.length === 0;
+  get('signals').open = false;
+  get('result').hidden = false;
+  get('history').hidden = false;
+  get('edit').hidden = false;
+}
+
+async function submit(file) {
+  submission = file;
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = URL.createObjectURL(file);
+  get('reviewImage').src = previewUrl;
+  get('reviewImage').hidden = false;
+  showReview('Reviewing evidence', 'Waiting for the analysis service…');
+  try {
+    renderResult(await analyze(file));
+  } catch (error) {
+    showError(error.name === 'TimeoutError' ? new Error('The analysis service timed out. You can retry this selection.') : error);
+  }
+}
+
+get('analyze').addEventListener('click', async () => {
+  get('analyze').disabled = true;
+  submission = undefined;
+  try {
+    await submit(screenshot ? await cropFile() : sourceFile);
+  } catch (error) {
+    showError(error);
+  } finally {
+    get('analyze').disabled = screenshot && !crop;
+  }
 });
+get('retry').addEventListener('click', () => void submit(submission));
+get('edit').addEventListener('click', showEditor);
+
+async function init() {
+  showReview('Preparing capture');
+  get('reviewImage').hidden = true;
+  const id = window.location.hash.slice(1);
+  const [capture, saved] = await Promise.all([
+    chrome.runtime.sendMessage({ type: 'open-capture', id }),
+    chrome.storage.sync.get(DEFAULTS),
+  ]);
+  settings = Object.fromEntries(Object.keys(DEFAULTS).map((key) => {
+    try { return [key, normalizedUrl(saved[key])]; }
+    catch { return [key, DEFAULTS[key]]; }
+  }));
+  if (!settings.backendUrl.endsWith('/api')) settings.backendUrl += '/api';
+  updateLinks();
+  if (!capture) throw new Error('This capture has expired. Return to the page and click TrustLens for a fresh screenshot.');
+  if (Number.isInteger(capture.sourceTabId)) {
+    const back = get('backToPage');
+    back.hidden = false;
+    back.addEventListener('click', async () => {
+      try {
+        const sourceTab = await chrome.tabs.update(capture.sourceTabId, { active: true });
+        await chrome.windows.update(sourceTab.windowId, { focused: true });
+      } catch {
+        get('pageNotice').textContent = 'The original tab is no longer open.';
+        get('pageNotice').hidden = false;
+        back.hidden = true;
+      }
+    });
+  }
+  if (capture.error) throw new Error(capture.error);
+
+  screenshot = Boolean(capture.dataUrl);
+  let response;
+  if (screenshot) {
+    response = await fetch(capture.dataUrl);
+  } else {
+    const target = new URL(capture.imageUrl);
+    if (!['http:', 'https:', 'data:', 'blob:'].includes(target.protocol)) {
+      throw new Error('This image address cannot be opened. Use a screenshot crop to review it.');
+    }
+    try {
+      response = await fetch(target, { signal: AbortSignal.timeout(20_000) });
+    } catch {
+      throw new Error('Could not open the original image. Use a screenshot crop to review it.');
+    }
+  }
+  if (!response.ok) throw new Error('Could not open the original image. Use a screenshot crop to review it.');
+  const blob = await response.blob();
+  const extension = imageExtensions[blob.type] || new URL(capture.imageUrl || 'https://example.invalid').pathname
+    .match(/\.(jpe?g|png|webp|bmp|tiff)$/i)?.[1];
+  if (!extension) throw new Error('This image format is unsupported. Use a screenshot crop to review it.');
+  const file = new File([blob], screenshot ? 'screenshot.png' : `web-image.${extension}`, { type: blob.type });
+  image.src = URL.createObjectURL(file);
+  await image.decode();
+  sourceFile = file;
+  get('originalSize').textContent = `${image.naturalWidth} × ${image.naturalHeight} px`;
+  if (screenshot) {
+    surface.classList.add('croppable');
+  } else {
+    get('editorTitle').textContent = 'Review web image';
+    get('instructions').textContent = 'Preview the original image before sending it for review.';
+    get('cropActions').hidden = true;
+    get('coordinates').hidden = true;
+    get('analyze').textContent = 'Analyze image';
+    get('analyze').disabled = false;
+    get('uploadNote').textContent = 'TrustLens uploads the original image when you choose Analyze image.';
+    get('edit').textContent = 'Back to image';
+  }
+  showEditor();
+}
+
+init().catch(showError);
