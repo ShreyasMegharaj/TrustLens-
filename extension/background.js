@@ -56,17 +56,39 @@ function mountSelector(url) {
   window.addEventListener('pagehide', close);
 }
 
+// Runs before the overlay is mounted. Keep only visible image locations so
+// the user can opt into previewing the full file behind a selection.
+function pageImages() {
+  if (globalThis.trustLensClose?.()) return null;
+  const images = [];
+  for (const img of document.images) {
+    if (!img.complete || !img.naturalWidth || !/^https?:/.test(img.currentSrc)) continue;
+    const rect = img.getBoundingClientRect();
+    const x = Math.max(0, rect.left), y = Math.max(0, rect.top);
+    const right = Math.min(innerWidth, rect.right), bottom = Math.min(innerHeight, rect.bottom);
+    if (right - x < 64 || bottom - y < 64) continue;
+    if (document.elementFromPoint((x + right) / 2, (y + bottom) / 2) !== img) continue;
+    images.push({
+      url: img.currentSrc, left: x / innerWidth, top: y / innerHeight,
+      right: right / innerWidth, bottom: bottom / innerHeight,
+    });
+    if (images.length === 48) break;
+  }
+  return images;
+}
+
 async function selectOnPage(tab) {
   if (tab.url?.startsWith(editorUrl)) return;
   const tabId = tab.id;
   // A second click dismisses the selector without capturing its controls.
-  let documentId;
+  let documentId, images;
   if (/^https?:/.test(tab.url)) {
     try {
       const [active] = await chrome.scripting.executeScript({
-        target: { tabId }, func: () => globalThis.trustLensClose?.() || false,
+        target: { tabId }, func: pageImages,
       });
-      if (active.result) return;
+      if (active.result === null) return;
+      images = active.result;
       documentId = active.documentId;
     } catch { /* Some browser-managed pages permit capture but forbid injection. */ }
   }
@@ -77,7 +99,7 @@ async function selectOnPage(tab) {
   if (!await isActive()) return;
   if (!documentId) return openEditor(tab, { dataUrl });
 
-  const id = reserve({ dataUrl, sourceTabId: tabId, inline: true });
+  const id = reserve({ dataUrl, images, sourceTabId: tabId, inline: true });
   try {
     // Target the same document even if the user navigates during capture.
     await chrome.scripting.executeScript({

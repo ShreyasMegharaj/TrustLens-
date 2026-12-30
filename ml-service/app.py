@@ -7,13 +7,13 @@ from flask import Flask, jsonify, request
 from flask_cors import CORS
 from PIL import Image, ImageChops, ImageStat
 
-from origin import declares_ai, estimate_origin, load_detector
+from origin import declares_ai, estimate_origin, load_detector, load_second_opinion
 
 
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_PIXELS = 40_000_000
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
-LABELS = {"REAL": "Likely real photo", "FAKE": "Likely AI-generated", "INCONCLUSIVE": "Origin inconclusive"}
+LABELS = {"REAL": "Likely real photo", "FAKE": "Likely AI-generated", "INCONCLUSIVE": "Unsure"}
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_BYTES + 1024 * 1024
@@ -25,6 +25,13 @@ except (OSError, ValueError) as error:
     app.logger.warning("Image detector unavailable: %s", error)
     detector = None
 
+try:
+    second_opinion = load_second_opinion() if detector is not None else None
+except Exception as error:
+    # A missing or incompatible optional ONNX session must not disable Frontier.
+    app.logger.warning("PE-Small unavailable, using Frontier alone: %s", error)
+    second_opinion = None
+
 
 @app.errorhandler(413)
 def file_too_large(_error):
@@ -34,7 +41,8 @@ def file_too_large(_error):
 @app.route("/health")
 def health():
     mode = "image_origin" if detector is not None else "compression_only"
-    return jsonify(status="ok", service="TrustLens Image Analysis", mode=mode)
+    return jsonify(status="ok", service="TrustLens Image Analysis", mode=mode,
+                   hybrid=detector is not None and second_opinion is not None)
 
 
 @app.route("/analyze/video", methods=["POST"])
@@ -92,7 +100,8 @@ def analyze_image(origin):
             measurements = jpeg_measurements(image) if not screenshot and image.format == "JPEG" else {}
             if origin and detector is not None:
                 ai_declared = not screenshot and declares_ai(stream, Image.MIME[image.format])
-                result = estimate_origin(detector, image, ai_declared, screenshot=screenshot)
+                result = estimate_origin(detector, image, ai_declared, screenshot=screenshot,
+                                         second_opinion=second_opinion)
                 return jsonify(
                     type="image", analysisMode="image_origin", label=LABELS[result["verdict"]],
                     confidence_score=None, **result, **measurements,

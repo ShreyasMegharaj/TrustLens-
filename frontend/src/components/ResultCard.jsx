@@ -12,6 +12,17 @@ export default function ResultCard({ result }) {
   const earlierReview = !result.reviewVersion;
   const compression = result.ela_details || result.mlRawResponse?.ml?.ela_details;
   const hasVisibleFinding = result.verdict === "SUSPICIOUS" || result.verdict === "TAMPERED" || result.verdict === "FAKE";
+  const stored = result.mlRawResponse?.ml;
+  const reasons = result.analysisMode === "image_origin"
+    ? result.reasons ?? (stored && stored.verdict === result.verdict ? stored.reasons : undefined)
+    : undefined;
+  const points = Array.isArray(reasons) ? reasons.filter(text => typeof text === "string" && text.trim()).slice(0, 2) : [];
+  // The service also supplies a standalone text report. Keep its limitations
+  // and any separate visual review warning without repeating the bullet list.
+  const summary = points.join(" ");
+  const report = result.claudeReport?.startsWith(summary)
+    ? result.claudeReport.slice(summary.length).trim()
+    : result.claudeReport;
   const cameraPhoto = result.analysisMode === "image_origin" && result.verdict === "REAL";
   const badge = earlierReview || hasVisibleFinding || cameraPhoto ? (VERDICT_STYLE[result.verdict] || "badge-medium") : "badge-neutral";
 
@@ -29,8 +40,14 @@ export default function ResultCard({ result }) {
         )}
       </div>
 
-      {result.claudeReport && (
-        <p className="font-body text-base text-ink leading-relaxed break-words">{result.claudeReport}</p>
+      {points.length > 0 && (
+        <ul className="space-y-2 pl-5 list-disc font-body text-base text-ink break-words">
+          {points.map((point, index) => <li key={index}>{point}</li>)}
+        </ul>
+      )}
+
+      {report && (
+        <p className="font-body text-base text-ink leading-relaxed break-words">{report}</p>
       )}
 
       {!!result.observations?.length && (

@@ -23,6 +23,8 @@ const bounds = () => ({ x: 0, y: 0, width: image.naturalWidth, height: image.nat
 const size = (box) => box.width + ' × ' + box.height + ' px';
 let settings, sourceFile, crop, drag, previewUrl, request;
 let screenshot = false;
+let pageImages = [], savedCrop, originalUrl;
+const MIN_CROP = 256;
 
 function dismiss() {
   request?.abort();
@@ -103,8 +105,28 @@ resize.observe(toolbar);
 resize.observe(review);
 window.addEventListener('resize', layout);
 
+function matchingOriginal(box) {
+  if (!box || !screenshot) return;
+  const { width, height } = bounds();
+  const matches = pageImages.filter(item => {
+    const dx = Math.min(box.x + box.width, item.right * width) - Math.max(box.x, item.left * width);
+    const dy = Math.min(box.y + box.height, item.bottom * height) - Math.max(box.y, item.top * height);
+    return dx > 0 && dy > 0 && dx * dy >= 0.8 * box.width * box.height;
+  });
+  return matches.length === 1 ? matches[0].url : undefined;
+}
+
 function setCrop(next) {
   crop = next;
+  originalUrl = matchingOriginal(crop);
+  get('original').hidden = !originalUrl;
+  get('backToCrop').hidden = !savedCrop;
+  get('uploadNote').textContent = !screenshot
+    ? 'Analyze sends this entire image for review.'
+    : crop && Math.min(crop.width, crop.height) < MIN_CROP
+      ? 'For an origin check, select at least ' + MIN_CROP + ' px on each side or use the original.'
+      : originalUrl ? 'Analyze sends only the crop. Preview the original for more detail.'
+        : 'Only the selected area is sent for analysis.';
   selection.hidden = !crop;
   capture.classList.toggle('selected', !!crop);
   get('instructions').hidden = !screenshot || !!crop;
@@ -283,6 +305,7 @@ function showReview(state, title, description, reasons = []) {
   get('findings').hidden = !reasons.length;
   get('reviewError').hidden = true;
   get('retry').hidden = true;
+  get('reviewOriginal').hidden = state !== 'unsure' || !screenshot || !originalUrl;
   get('done').hidden = state === 'busy';
   get('edit').hidden = !sourceFile;
   get('edit').textContent = state === 'busy' ? 'Cancel' : screenshot ? 'Adjust area' : 'Back to image';
@@ -314,8 +337,8 @@ function renderResult(data) {
   if (isPhoto && (verdict === 'REAL' || verdict === 'FAKE')) {
     const real = verdict === 'REAL';
     state = real ? 'real' : 'fake';
-    title = real ? 'Real' : 'Fake';
-    description = real ? 'Likely a camera photo' : 'Likely AI-generated';
+    title = real ? 'Real' : 'AI-generated';
+    description = screenshot ? 'Estimate from screenshot pixels' : 'Photo origin estimate';
     if (!reasons.length && summary) reasons.push(summary);
   } else if (verdict === 'SUSPICIOUS' || verdict === 'TAMPERED') {
     description = 'Possible edit detected';
@@ -325,8 +348,9 @@ function renderResult(data) {
   }
   if (observations.length) reasons.splice(isPhoto && reasons.length ? 1 : 0, 0, ...observations);
   if (!reasons.length) reasons.push(summary || 'There isn’t enough evidence to identify the source.');
-  if (screenshot && title === 'Unsure' && reasons.length === 1) {
-    reasons.push('Try a larger area with just one photo, or check the original image.');
+  if (screenshot && title === 'Unsure' && reasons.length === 1 && Math.min(crop.width, crop.height) >= MIN_CROP) {
+    reasons.push(originalUrl ? 'The full web image may preserve detail lost in a screenshot.'
+      : 'Try a larger area with just one photo, or check the original image.');
   }
   showReview(state, title, description, [...new Set(reasons)].slice(0, 2));
 }
@@ -361,24 +385,78 @@ get('edit').addEventListener('click', () => {
   showEditor();
 });
 
-async function originalImage(imageUrl) {
+async function originalImage(imageUrl, signal) {
   const url = new URL(imageUrl);
   if (!['http:', 'https:', 'data:', 'blob:'].includes(url.protocol)) {
     throw new Error('Use the toolbar icon to select this image instead.');
   }
   let response;
   try {
-    response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+    const timeout = AbortSignal.timeout(20_000);
+    response = await fetch(url, {
+      credentials: 'omit', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
     if (!response.ok) throw new Error();
   } catch {
     throw new Error('Couldn’t open the original. Click TrustLens on the page to select it.');
   }
   const blob = await response.blob();
+  if (blob.size > 50 * 1024 * 1024) throw new Error('This file exceeds 50 MB. Select a crop instead.');
   const formats = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/bmp': 'bmp', 'image/tiff': 'tiff' };
   const ext = formats[blob.type] || url.pathname.match(/\.(jpe?g|png|webp|bmp|tiff)$/i)?.[1];
   if (!ext) throw new Error('Unsupported file type. Use the toolbar icon to select this image instead.');
   return new File([blob], 'web-image.' + ext, { type: blob.type });
 }
+
+// Choosing the original opens a separate preview. No upload happens here.
+async function previewOriginal() {
+  if (request || !originalUrl) return;
+  const controller = new AbortController();
+  request = controller;
+  get('preview').hidden = true;
+  showReview('busy', 'Opening image…', 'Preparing the original for review');
+  let url;
+  try {
+    const file = await originalImage(originalUrl, controller.signal);
+    if (controller.signal.aborted) return;
+    url = URL.createObjectURL(file);
+    const preview = new Image();
+    preview.src = url;
+    await preview.decode();
+    if (controller.signal.aborted) return;
+    savedCrop = { file: sourceFile, url: image.src, box: crop };
+    sourceFile = file;
+    image.src = url;
+    url = null;
+    screenshot = false;
+    crop = null;
+    capture.classList.add('original');
+    showEditor();
+  } catch {
+    if (!controller.signal.aborted) {
+      showError(Object.assign(new Error('Couldn’t open this original. You can still analyze the crop.'), { retryable: false }));
+    }
+  } finally {
+    if (url) URL.revokeObjectURL(url);
+    if (request === controller) request = null;
+  }
+}
+
+get('original').addEventListener('click', previewOriginal);
+get('reviewOriginal').addEventListener('click', previewOriginal);
+get('backToCrop').addEventListener('click', async () => {
+  if (!savedCrop || request) return;
+  toolbar.hidden = true;
+  URL.revokeObjectURL(image.src);
+  sourceFile = savedCrop.file;
+  image.src = savedCrop.url;
+  crop = savedCrop.box;
+  savedCrop = null;
+  await image.decode();
+  screenshot = true;
+  capture.classList.remove('original');
+  showEditor();
+});
 
 async function init() {
   const id = window.location.hash.slice(1);
@@ -399,7 +477,7 @@ async function init() {
     showReview('busy', 'Opening image…', 'Preparing the original for review');
     capture.classList.add('original');
   }
-  get('uploadNote').textContent = screenshot ? 'Only the selected area is sent for analysis.' : 'Analyze sends the original image for review.';
+  pageImages = data.images || [];
   const file = screenshot
     ? new File([await (await fetch(data.dataUrl)).blob()], 'screenshot.png', { type: 'image/png' })
     : await originalImage(data.imageUrl);

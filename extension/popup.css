@@ -219,6 +219,8 @@ button.icon.close:hover { color: #a22b20; background: #fee2e2; }
   animation: scan 1.2s ease-in-out infinite alternate;
 }
 @keyframes scan { from { top: 7%; } to { top: 91%; } }
+#reviewOriginal { width: 100%; margin-top: 16px; background: #fff9c4; }
+#reviewOriginal:hover { background: #fff09c; }
 .actions { margin-top: 17px; justify-content: flex-end; gap: 12px; padding-right: 3px; }
 #review .actions button { flex: 1; }
 #reviewError, #settingsError { color: #a22b20; overflow-wrap: anywhere; margin-top: 10px; }

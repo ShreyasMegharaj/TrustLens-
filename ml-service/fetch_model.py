@@ -1,4 +1,4 @@
-"""Install the pinned Community Forensics Frontier ONNX export."""
+"""Install the pinned Frontier and PE-Small ONNX exports."""
 
 import hashlib
 from pathlib import Path
@@ -13,29 +13,40 @@ MODEL_URL = (
     f"resolve/16db135220b318d811b207db576d90368980b595/{MODEL_PATH.name}"
 )
 SHA256 = "d75791ba2fa59146025d342cfaafa9ddeab24af117642a94f752ee4c1619375d"
+PE_PATH = MODEL_PATH.with_name("imdet_pe_small.onnx")
+PE_URL = (
+    "https://huggingface.co/Deckard618/imdet/resolve/"
+    "17e493fd263f9195999d01dde1eee78ea8956638/pe_small/model.onnx"
+)
+PE_SHA256 = "7c65b8ec821821c298e995db8e2efffe31b4b2293fc72f7be2c7af2432ce9d91"
 
 
-def verified(path):
+def verified(path, digest=SHA256):
     with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest() == SHA256
+        return hashlib.file_digest(file, "sha256").hexdigest() == digest
 
 
-def install():
-    if MODEL_PATH.is_file() and verified(MODEL_PATH):
+def install_model(path, url, digest):
+    if path.is_file() and verified(path, digest):
         return
-    MODEL_PATH.parent.mkdir(exist_ok=True)
-    with NamedTemporaryFile(dir=MODEL_PATH.parent, suffix=".part", delete=False) as output:
+    path.parent.mkdir(exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, suffix=".part", delete=False) as output:
         temp = Path(output.name)
     try:
-        with urlopen(MODEL_URL, timeout=60) as response, temp.open("wb") as output:
+        with urlopen(url, timeout=120) as response, temp.open("wb") as output:
             copyfileobj(response, output)
-        if not verified(temp):
-            raise ValueError("Unexpected detector checksum. Run fetch_model.py again.")
-        temp.replace(MODEL_PATH)
+        if not verified(temp, digest):
+            raise ValueError(f"Unexpected checksum for {path.name}. Run fetch_model.py again.")
+        temp.replace(path)
     finally:
         temp.unlink(missing_ok=True)
 
 
+def install():
+    install_model(MODEL_PATH, MODEL_URL, SHA256)
+    install_model(PE_PATH, PE_URL, PE_SHA256)
+
+
 if __name__ == "__main__":
     install()
-    print("Verified", MODEL_PATH.name)
+    print("Verified", MODEL_PATH.name, "and", PE_PATH.name)

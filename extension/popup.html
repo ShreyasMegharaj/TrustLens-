@@ -50,6 +50,8 @@
         <button type="button" class="icon" id="clearCrop" title="Draw a new selection" aria-label="Draw a new selection" hidden>
           <svg><use href="#redo"/></svg>
         </button>
+        <button type="button" id="original" hidden>Preview original</button>
+        <button type="button" id="backToCrop" hidden>Back to crop</button>
         <button type="button" class="primary" id="analyze" title="Analyze selection (Enter)" hidden>
           <svg><use href="#search"/></svg>Analyze
         </button>
@@ -82,6 +84,7 @@
       <ul id="findings" hidden></ul>
       <p id="reviewError" hidden></p>
     </div>
+    <button type="button" id="reviewOriginal" hidden>Preview original</button>
     <div class="row actions">
       <button type="button" id="edit" hidden>Adjust area</button>
       <button type="button" class="primary" id="retry" hidden>Retry</button>
