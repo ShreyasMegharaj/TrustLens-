@@ -12,7 +12,8 @@ export default function ResultCard({ result }) {
   const earlierReview = !result.reviewVersion;
   const compression = result.ela_details || result.mlRawResponse?.ml?.ela_details;
   const hasVisibleFinding = result.verdict === "SUSPICIOUS" || result.verdict === "TAMPERED" || result.verdict === "FAKE";
-  const badge = earlierReview || hasVisibleFinding ? (VERDICT_STYLE[result.verdict] || "badge-medium") : "badge-neutral";
+  const cameraPhoto = result.analysisMode === "image_origin" && result.verdict === "REAL";
+  const badge = earlierReview || hasVisibleFinding || cameraPhoto ? (VERDICT_STYLE[result.verdict] || "badge-medium") : "badge-neutral";
 
   return (
     <article className="card p-6 space-y-5 animate-slide-up">

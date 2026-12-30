@@ -1,8 +1,10 @@
 /* HistoryTable — case ledger / evidence log */
 const RISK_BADGE  = { LOW: "badge badge-low", MEDIUM: "badge badge-medium", HIGH: "badge badge-high" };
-const REVIEW_METHOD = { visual_review: "Visual review", compression_only: "JPEG measurements" };
+const REVIEW_METHOD = { image_origin: "Image origin", visual_review: "Visual review", compression_only: "JPEG measurements" };
 
 function reviewBadge(record) {
+  if (record.analysisMode === "image_origin" && record.verdict === "REAL") return "badge badge-low";
+  if (record.analysisMode === "image_origin" && record.verdict === "FAKE") return "badge badge-high";
   if (record.reviewVersion && record.riskLevel !== "MEDIUM") return "badge badge-neutral";
   return RISK_BADGE[record.riskLevel] || "badge badge-medium";
 }

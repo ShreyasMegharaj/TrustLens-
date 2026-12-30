@@ -1,4 +1,4 @@
-"""TrustLens JPEG compression measurements."""
+"""TrustLens image origin estimates and JPEG compression measurements."""
 
 import io
 import os
@@ -7,14 +7,23 @@ from flask import Flask, jsonify, request
 from flask_cors import CORS
 from PIL import Image, ImageChops, ImageStat
 
+from origin import declares_ai, estimate_origin, load_detector
+
 
 MAX_FILE_BYTES = 50 * 1024 * 1024
-MAX_PIXELS = 30_000_000
+MAX_PIXELS = 40_000_000
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+LABELS = {"REAL": "Likely real photo", "FAKE": "Likely AI-generated", "INCONCLUSIVE": "Origin inconclusive"}
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_BYTES + 1024 * 1024
 CORS(app)
+
+try:
+    detector = load_detector()
+except (OSError, ValueError) as error:
+    app.logger.warning("Image detector unavailable: %s", error)
+    detector = None
 
 
 @app.errorhandler(413)
@@ -24,7 +33,8 @@ def file_too_large(_error):
 
 @app.route("/health")
 def health():
-    return jsonify(status="ok", service="TrustLens JPEG Measurements", mode="compression_only")
+    mode = "image_origin" if detector is not None else "compression_only"
+    return jsonify(status="ok", service="TrustLens Image Analysis", mode=mode)
 
 
 @app.route("/analyze/video", methods=["POST"])
@@ -32,13 +42,40 @@ def analyze_video():
     return jsonify(error="Video analysis has been retired.", type="unsupported"), 400
 
 
-@app.route("/analyze/document", methods=["POST"])
-def analyze_document():
+def jpeg_measurements(image):
+    # Keep only a band of recompressed pixels in memory. Align to JPEG's 16-row
+    # coding units and include overlap for chroma filtering at band boundaries.
+    rows = max(16, (1_000_000 // image.width // 16) * 16)
+    total = 0
+    for start in range(0, image.height, rows):
+        top = max(0, start - 16)
+        end = min(image.height, start + rows)
+        band = image.crop((0, top, image.width, min(image.height, end + 16)))
+        if band.mode != "RGB":
+            band = band.convert("RGB")
+        with io.BytesIO() as encoded:
+            band.save(encoded, format="JPEG", quality=90)
+            encoded.seek(0)
+            with Image.open(encoded) as recompressed:
+                diff = ImageChops.difference(band, recompressed)
+                area = diff.crop((0, start - top, image.width, end - top))
+                total += sum(ImageStat.Stat(area).sum)
+    difference = round(total / (image.width * image.height * 3), 4)
+    return {
+        "ela_score": difference,
+        "ela_details": {"mean_recompression_difference": difference, "recompression_quality": 90},
+    }
+
+
+@app.post("/analyze/document", defaults={"origin": False})
+@app.post("/analyze/image", defaults={"origin": True})
+def analyze_image(origin):
     file = request.files.get("file")
     if not file or not file.filename:
-        return jsonify(error="Upload an original JPEG image."), 400
-    if request.form.get("source") == "screenshot":
-        return jsonify(error="Screenshot crops do not preserve the original JPEG compression history."), 422
+        return jsonify(error="Upload an original image."), 400
+    screenshot = request.form.get("source") == "screenshot"
+    if screenshot and not origin:
+        return jsonify(error="Screenshot crops lack the original image data."), 422
 
     stream = file.stream
     stream.seek(0, io.SEEK_END)
@@ -47,19 +84,24 @@ def analyze_document():
     stream.seek(0)
 
     try:
-        with Image.open(stream, formats=["JPEG"]) as jpeg:
-            if jpeg.width * jpeg.height > MAX_PIXELS:
-                return jsonify(error="The JPEG exceeds 30 megapixels."), 422
-            original = jpeg.convert("RGB")
-        with io.BytesIO() as encoded:
-            original.save(encoded, format="JPEG", quality=90)
-            encoded.seek(0)
-            with Image.open(encoded) as recompressed:
-                stats = ImageStat.Stat(ImageChops.difference(original, recompressed))
+        formats = ["JPEG", "PNG", "WEBP"] if origin else ["JPEG"]
+        with Image.open(stream, formats=formats) as image:
+            if image.width * image.height > MAX_PIXELS or getattr(image, "is_animated", False):
+                return jsonify(error="Upload a still image up to 40 megapixels."), 422
+            image.load()
+            measurements = jpeg_measurements(image) if not screenshot and image.format == "JPEG" else {}
+            if origin and detector is not None:
+                ai_declared = not screenshot and declares_ai(stream, Image.MIME[image.format])
+                result = estimate_origin(detector, image, ai_declared, screenshot=screenshot)
+                return jsonify(
+                    type="image", analysisMode="image_origin", label=LABELS[result["verdict"]],
+                    confidence_score=None, **result, **measurements,
+                )
+            if not measurements:
+                return jsonify(error="The image detector is unavailable."), 503
     except (OSError, ValueError, Image.DecompressionBombError):
-        return jsonify(error="Upload a readable JPEG image for compression measurements."), 422
+        return jsonify(error="Upload a readable image in a supported format."), 422
 
-    mean_difference = round(sum(stats.mean) / 3, 4)
     return jsonify(
         type="document",
         verdict="INCONCLUSIVE",
@@ -68,11 +110,7 @@ def analyze_document():
         confidence_score=None,
         report="JPEG recompression differences describe how pixels changed when re-encoded. "
         "These measurements cannot establish whether an image was generated or edited.",
-        ela_score=mean_difference,
-        ela_details={
-            "mean_recompression_difference": mean_difference,
-            "recompression_quality": 90,
-        },
+        **measurements,
     )
 
 

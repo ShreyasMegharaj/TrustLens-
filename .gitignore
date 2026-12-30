@@ -5,6 +5,9 @@ __pycache__/
 *.pyo
 temp_uploads/
 *.pth
+ml-service/.venv/
+ml-service/model/*.onnx
+ml-service/model/*.part
 .DS_Store
 dist/
 .vite/

@@ -3,31 +3,96 @@
 const editorUrl = chrome.runtime.getURL('popup.html');
 const pendingCaptures = new Map();
 
-async function openEditor(tab, capture) {
+function reserve(capture) {
   const id = crypto.randomUUID();
-  pendingCaptures.set(id, { ...capture, sourceTabId: tab.id });
+  pendingCaptures.set(id, capture);
   setTimeout(() => pendingCaptures.delete(id), 30_000);
+  return id;
+}
+
+async function openEditor(tab, capture) {
+  const id = reserve({ ...capture, sourceTabId: tab.id });
   try {
-    await chrome.tabs.create({ windowId: tab.windowId, index: tab.index + 1, url: `${editorUrl}#${id}` });
+    await chrome.tabs.create({ windowId: tab.windowId, index: tab.index + 1, url: editorUrl + '#' + id });
   } catch (error) {
     pendingCaptures.delete(id);
-    console.warn('[TrustLens] Could not open the crop editor:', error.message);
+    console.warn('[TrustLens] Could not open the editor:', error.message);
   }
 }
 
-chrome.action.onClicked.addListener(async (tab) => {
-  if (tab.url?.startsWith(editorUrl)) return;
-
-  let capture;
-  try {
-    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
-    const [activeTab] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
-    if (activeTab?.id !== tab.id) throw new Error('The active tab changed during capture.');
-    capture = { dataUrl };
-  } catch (error) {
-    capture = { error: `Could not capture this tab. Return to the page and click TrustLens again. ${error.message}` };
+// Runs in Chrome's isolated world. The page never receives the screenshot.
+// The extension frame fetches it once over runtime messaging.
+function mountSelector(url) {
+  const host = document.createElement('div');
+  const previousFocus = document.activeElement;
+  host.style.cssText = 'all: initial !important; position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; z-index: 2147483647 !important;';
+  const root = host.attachShadow({ mode: 'closed' });
+  const frame = document.createElement('iframe');
+  frame.title = 'TrustLens image selection';
+  frame.style.cssText = 'display:block;width:100%;height:100%;border:0;';
+  frame.src = url;
+  root.append(frame);
+  document.documentElement.append(host);
+  if (host.showPopover) {
+    host.popover = 'manual';
+    host.showPopover();
   }
-  await openEditor(tab, capture);
+  frame.focus();
+
+  const origin = new URL(url).origin;
+  function onMessage(event) {
+    if (event.source === frame.contentWindow && event.origin === origin && event.data === 'trustlens-close') close();
+  }
+  function close() {
+    window.removeEventListener('message', onMessage);
+    window.removeEventListener('pagehide', close);
+    host.remove();
+    delete globalThis.trustLensClose;
+    previousFocus?.focus?.({ preventScroll: true });
+    return true;
+  }
+  globalThis.trustLensClose = close;
+  window.addEventListener('message', onMessage);
+  window.addEventListener('pagehide', close);
+}
+
+async function selectOnPage(tab) {
+  if (tab.url?.startsWith(editorUrl)) return;
+  const tabId = tab.id;
+  // A second click dismisses the selector without capturing its controls.
+  let documentId;
+  if (/^https?:/.test(tab.url)) {
+    try {
+      const [active] = await chrome.scripting.executeScript({
+        target: { tabId }, func: () => globalThis.trustLensClose?.() || false,
+      });
+      if (active.result) return;
+      documentId = active.documentId;
+    } catch { /* Some browser-managed pages permit capture but forbid injection. */ }
+  }
+
+  const isActive = async () => (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0]?.id === tabId;
+  if (!await isActive()) return;
+  const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+  if (!await isActive()) return;
+  if (!documentId) return openEditor(tab, { dataUrl });
+
+  const id = reserve({ dataUrl, sourceTabId: tabId, inline: true });
+  try {
+    // Target the same document even if the user navigates during capture.
+    await chrome.scripting.executeScript({
+      target: { tabId, documentIds: [documentId] }, func: mountSelector, args: [editorUrl + '#' + id],
+    });
+  } catch (error) {
+    pendingCaptures.delete(id);
+    throw error;
+  }
+}
+
+chrome.action.onClicked.addListener((tab) => {
+  void selectOnPage(tab).catch(() => openEditor(tab, {
+    error: 'This page could not be captured. Open a regular web page and click TrustLens again.',
+  }));
 });
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -47,7 +112,12 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (message?.type !== 'open-capture' || sender.url !== `${editorUrl}#${message.id}`) return;
-  respond(pendingCaptures.get(message.id) || null);
+  if (message?.type !== 'open-capture' || sender.url !== editorUrl + '#' + message.id) return;
+  const capture = pendingCaptures.get(message.id);
+  const authorized = capture?.inline
+    ? sender.tab?.id === capture.sourceTabId && sender.frameId > 0
+    : sender.frameId === 0;
+  if (!capture || !authorized) return respond(null);
   pendingCaptures.delete(message.id);
+  respond(capture);
 });

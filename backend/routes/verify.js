@@ -36,6 +36,8 @@ router.post("/", optionalProtect, upload.single("file"), async (req, res) => {
       type,
       filename,
       ...review,
+      ...(review.analysisMode === "image_origin" && review.verdict === mlRawResponse.ml?.verdict &&
+        { reasons: mlRawResponse.ml.reasons }),
       ela_details: mlRawResponse.ml?.ela_details,
       createdAt: record?.createdAt || new Date(),
     });

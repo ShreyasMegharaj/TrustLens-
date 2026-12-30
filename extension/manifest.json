@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
   "name": "TrustLens — AI Deepfake Detector",
-  "version": "1.1.0",
-  "description": "Crop a screenshot of the visible tab or review a web image for signs of manipulation.",
+  "version": "1.3.0",
+  "description": "Drag over a photo on the current page and get an origin estimate with a short explanation.",
 
   "icons": {
     "16":  "icons/icon16.png",
+    "32":  "icons/icon32.png",
     "48":  "icons/icon48.png",
     "128": "icons/icon128.png"
   },
@@ -13,9 +14,10 @@
   "action": {
     "default_icon": {
       "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
       "48": "icons/icon48.png"
     },
-    "default_title": "TrustLens — Capture and crop this tab"
+    "default_title": "TrustLens — Drag to select a photo"
   },
 
   "background": {
@@ -24,9 +26,15 @@
 
   "permissions": [
     "activeTab",
+    "scripting",
     "storage",
     "contextMenus"
   ],
+
+  "web_accessible_resources": [{
+    "resources": ["popup.html"],
+    "matches": ["http://*/*", "https://*/*"]
+  }],
 
   "host_permissions": [
     "http://*/*",

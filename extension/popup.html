@@ -3,95 +3,124 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TrustLens · Capture review</title>
+  <title>TrustLens · Photo check</title>
   <link rel="stylesheet" href="popup.css">
   <script src="popup.js" defer></script>
 </head>
 <body>
-  <header class="header">
-    <div class="brand">
-      <img src="icons/icon48.png" width="32" height="32" alt="">
-      <span>Trust<span class="accent">Lens</span></span>
-    </div>
-    <nav aria-label="TrustLens">
-      <button id="backToPage" type="button" hidden>Back to page</button>
-      <a id="openSite" target="_blank" rel="noopener">Open web app ↗</a>
-      <button id="settingsButton" type="button">Settings</button>
-    </nav>
-  </header>
-  <p id="pageNotice" class="page-notice error" role="status" hidden></p>
+  <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0" class="symbols">
+    <symbol id="shield" viewBox="0 0 40 40">
+      <path d="M20 3 8 7v14c0 9 12 15 12 15s12-6 12-15V7Z" stroke="#2d2d2d" stroke-width="2.5" fill="#dbeafe"/>
+      <circle cx="19" cy="19" r="7" stroke="#2d5da1" stroke-width="2.5"/>
+      <path d="m24 24 5 5" stroke="#2d5da1" stroke-width="3"/>
+      <circle cx="16.5" cy="16.5" r="1.5" fill="#2d5da1" stroke="none"/>
+    </symbol>
+    <symbol id="cross" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+    <symbol id="adjust" viewBox="0 0 24 24">
+      <path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/>
+    </symbol>
+    <symbol id="crop" viewBox="0 0 24 24">
+      <path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M12 9v6m-3-3h6"/>
+    </symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="redo" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 7M4 5v6h6"/></symbol>
+    <symbol id="pen" viewBox="0 0 24 24"><path d="m4 15 12-12 5 5L9 20l-6 1Zm10-10 5 5"/></symbol>
+  </svg>
 
-  <dialog id="settings">
-    <form id="settingsForm">
-      <h2>Settings</h2>
-      <label>Backend API URL <input type="url" id="backendUrl" required></label>
-      <label>ML service URL <input type="url" id="mlServiceUrl" required></label>
-      <label>Website URL <input type="url" id="websiteUrl" required></label>
-      <p id="settingsError" class="error" role="alert" hidden></p>
-      <div class="actions">
-        <button type="button" id="cancelSettings">Cancel</button>
-        <button class="primary">Save settings</button>
+  <main id="capture" hidden>
+    <div id="surface">
+      <img id="sourceImage" alt="Captured view" draggable="false">
+      <div id="selection" aria-hidden="true" hidden>
+        <span data-edge="nw"></span><span data-edge="n"></span><span data-edge="ne"></span>
+        <span data-edge="w"></span><span data-edge="e"></span>
+        <span data-edge="sw"></span><span data-edge="s"></span><span data-edge="se"></span>
+      </div>
+    </div>
+    <output id="sizeTag" hidden></output>
+    <section class="paper toolbar" id="toolbar" aria-label="Choose a photo">
+      <div class="row">
+        <div class="brand"><svg><use href="#shield"/></svg><span>Trust<b>Lens</b></span></div>
+        <span id="instructions" class="tape">Drag over a photo</span>
+        <button type="button" id="fullImage" title="Select the full visible area">
+          <svg><use href="#crop"/></svg>Full view
+        </button>
+        <button type="button" id="dimensions" aria-label="Edit crop dimensions" title="Edit size and position in pixels" hidden>
+          <span id="pixels"></span><svg><use href="#pen"/></svg>
+        </button>
+        <button type="button" class="icon" id="clearCrop" title="Draw a new selection" aria-label="Draw a new selection" hidden>
+          <svg><use href="#redo"/></svg>
+        </button>
+        <button type="button" class="primary" id="analyze" title="Analyze selection (Enter)" hidden>
+          <svg><use href="#search"/></svg>Analyze
+        </button>
+        <button type="button" class="icon settings-button" title="Settings" aria-label="Settings">
+          <svg><use href="#adjust"/></svg>
+        </button>
+        <button type="button" class="icon close" title="Close (Esc)" aria-label="Close">
+          <svg><use href="#cross"/></svg>
+        </button>
+      </div>
+      <p id="uploadNote" hidden></p>
+    </section>
+  </main>
+
+  <section id="review" class="paper" role="region" aria-label="Photo result" hidden>
+    <header class="row">
+      <div class="brand"><svg><use href="#shield"/></svg><span>Trust<b>Lens</b></span></div>
+      <button type="button" class="icon settings-button" title="Settings" aria-label="Settings">
+        <svg><use href="#adjust"/></svg>
+      </button>
+      <button type="button" class="icon close" title="Close (Esc)" aria-label="Close">
+        <svg><use href="#cross"/></svg>
+      </button>
+    </header>
+    <div role="status" aria-live="polite" aria-atomic="true">
+      <div class="review-heading">
+        <div id="preview" hidden><img id="reviewImage" alt="Selected area"></div>
+        <div><h1 id="reviewTitle"></h1><p id="status"></p></div>
+      </div>
+      <ul id="findings" hidden></ul>
+      <p id="reviewError" hidden></p>
+    </div>
+    <div class="row actions">
+      <button type="button" id="edit" hidden>Adjust area</button>
+      <button type="button" class="primary" id="retry" hidden>Retry</button>
+      <button type="button" class="primary close" id="done">Done</button>
+    </div>
+  </section>
+
+  <dialog id="coordinates" aria-labelledby="cropTitle" class="paper">
+    <form id="cropForm">
+      <h2 id="cropTitle">Adjust selection</h2>
+      <p id="originalSize"></p>
+      <div class="fields">
+        <label>Left <input type="number" id="cropX" min="0" required></label>
+        <label>Top <input type="number" id="cropY" min="0" required></label>
+        <label>Width <input type="number" id="cropWidth" min="1" required></label>
+        <label>Height <input type="number" id="cropHeight" min="1" required></label>
+      </div>
+      <div class="row actions">
+        <button type="button" data-cancel>Cancel</button><button class="primary">Apply</button>
       </div>
     </form>
   </dialog>
-
-  <main>
-    <section id="editor" aria-labelledby="editorTitle" hidden>
-      <div class="section-heading">
-        <div>
-          <h1 id="editorTitle">Crop screenshot</h1>
-          <p id="instructions">Drag to select an area. Move the box or resize it with the corner handles.</p>
-        </div>
-        <span id="originalSize" class="size"></span>
+  <dialog id="settings" aria-labelledby="settingsTitle" class="paper">
+    <form id="settingsForm">
+      <h2 id="settingsTitle">TrustLens settings</h2>
+      <p>Analyze sends the selection to these services. The backend may use Gemini for visual review.</p>
+      <div class="row">
+        <button id="local" type="button">Use local services</button>
+        <button id="hosted" type="button">Use hosted services</button>
       </div>
-      <div class="workbench">
-        <div id="surface" class="surface">
-          <img id="sourceImage" alt="Captured content" draggable="false">
-          <div id="selection" class="selection" aria-hidden="true" hidden>
-            <span class="handle" data-corner="nw"></span>
-            <span class="handle" data-corner="ne"></span>
-            <span class="handle" data-corner="sw"></span>
-            <span class="handle" data-corner="se"></span>
-          </div>
-        </div>
+      <label>Backend API <input type="url" id="backendUrl" required></label>
+      <label>Image detector <input type="url" id="mlServiceUrl" required></label>
+      <label>Website <input type="url" id="websiteUrl" required></label>
+      <p id="settingsError" role="alert" hidden></p>
+      <a id="openSite" target="_blank" rel="noopener">Open TrustLens ↗</a>
+      <div class="row actions">
+        <button type="button" data-cancel>Cancel</button><button class="primary">Save settings</button>
       </div>
-      <div class="toolbar">
-        <div class="actions" id="cropActions">
-          <button type="button" id="fullImage">Use full screenshot</button>
-          <button type="button" id="clearCrop" disabled>Clear crop</button>
-        </div>
-        <fieldset id="coordinates" aria-label="Crop coordinates in pixels">
-          <label>X <input type="number" id="cropX" min="0" step="1"></label>
-          <label>Y <input type="number" id="cropY" min="0" step="1"></label>
-          <label>Width <input type="number" id="cropWidth" min="1" step="1"></label>
-          <label>Height <input type="number" id="cropHeight" min="1" step="1"></label>
-        </fieldset>
-        <button id="analyze" type="button" class="primary" disabled>Analyze crop</button>
-      </div>
-      <p id="uploadNote" class="hint">TrustLens uploads the selected pixels when you choose Analyze crop.</p>
-    </section>
-
-    <section id="review" class="review" aria-labelledby="reviewTitle" hidden>
-      <img id="reviewImage" alt="Image submitted for review">
-      <div class="review-body">
-        <h1 id="reviewTitle"></h1>
-        <p id="status" role="status"></p>
-        <p id="reviewError" class="error" role="alert" hidden></p>
-        <div id="result" hidden>
-          <p id="report"></p>
-          <ul id="findings" hidden></ul>
-          <details id="signals" hidden>
-            <summary>JPEG compression measurements</summary>
-            <dl id="signalList"></dl>
-          </details>
-        </div>
-        <div class="actions">
-          <button type="button" id="edit" hidden>Edit crop</button>
-          <button type="button" id="retry" hidden>Retry analysis</button>
-          <a id="history" target="_blank" rel="noopener" hidden>View web app history ↗</a>
-        </div>
-      </div>
-    </section>
-  </main>
+    </form>
+  </dialog>
 </body>
 </html>

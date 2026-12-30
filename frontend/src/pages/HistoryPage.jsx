@@ -13,13 +13,6 @@ function Spinner({ size = 5 }) {
   );
 }
 
-const STAT_STYLE = [
-  { bg: "bg-paper", label: "Reviews on this page" },
-  { bg: "bg-note-yellow", label: "Possible manipulation" },
-  { bg: "bg-note-green", label: "No clear signs" },
-  { bg: "bg-muted", label: "Inconclusive" },
-];
-
 export default function HistoryPage() {
   const navigate = useNavigate();
 
@@ -58,11 +51,16 @@ export default function HistoryPage() {
     }
   };
 
-  const statValues = [
-    records.length,
-    records.filter(r => r.analysisMode && r.verdict === "SUSPICIOUS").length,
-    records.filter(r => r.analysisMode && r.verdict === "CLEAN").length,
-    records.filter(r => r.verdict === "INCONCLUSIVE").length,
+  const photos = records.filter(r => r.analysisMode === "image_origin");
+  const stats = [
+    { bg: "bg-paper", label: "Reviews on this page", count: records.length },
+    ...(photos.length ? [
+      { bg: "bg-note-green", label: "Likely real photos", count: photos.filter(r => r.verdict === "REAL").length },
+      { bg: "bg-note-red", label: "Likely AI-generated", count: photos.filter(r => r.verdict === "FAKE").length },
+    ] : []),
+    { bg: "bg-note-yellow", label: "Possible manipulation", count: records.filter(r => r.analysisMode && r.verdict === "SUSPICIOUS").length },
+    { bg: "bg-note-green", label: "No clear signs", count: records.filter(r => r.analysisMode && r.verdict === "CLEAN").length },
+    { bg: "bg-muted", label: "Inconclusive", count: records.filter(r => r.verdict === "INCONCLUSIVE").length },
   ];
 
   return (
@@ -87,8 +85,8 @@ export default function HistoryPage() {
 
       {/* Stats strip — pinned index cards */}
       {!loading && records.length > 0 && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 animate-fade-in">
-          {STAT_STYLE.map((s, i) => (
+        <div className={`grid grid-cols-2 gap-4 animate-fade-in ${photos.length ? "sm:grid-cols-3 lg:grid-cols-6" : "sm:grid-cols-4"}`}>
+          {stats.map((s, i) => (
             <div key={s.label}
               className={`${s.bg} border-2 border-ink p-4 space-y-1`}
               style={{
@@ -99,7 +97,7 @@ export default function HistoryPage() {
               {/* Pin */}
               <div className="w-3 h-3 rounded-full bg-ink/30 ml-auto" aria-hidden="true"/>
               <p className="font-body text-xs text-faint uppercase tracking-wider">{s.label}</p>
-              <p className="font-heading font-bold text-2xl text-ink">{statValues[i]}</p>
+              <p className="font-heading font-bold text-2xl text-ink">{s.count}</p>
             </div>
           ))}
         </div>

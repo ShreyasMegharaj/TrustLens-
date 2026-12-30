@@ -10,7 +10,7 @@ const FEATURES = [
     ),
     emoji: "🔍",
     title:  "Image Review",
-    desc:   "Gemini examines visible features that could indicate synthetic generation or editing.",
+    desc:   "TrustLens checks image detail and embedded camera settings for signs of AI generation.",
     bg:     "bg-note-blue",
     rot:    "-rotate-1",
   },
@@ -76,8 +76,8 @@ export default function HomePage() {
         </div>
 
         <p className="font-body text-lg text-faint max-w-2xl mx-auto leading-relaxed">
-          TrustLens combines Multimodal Vision AI, Error Level Analysis (ELA), and Gemini AI to verify
-          documents, receipts, invoices, and images in seconds &mdash; with a plain-language audit report anyone can understand.
+          TrustLens checks photos for signs of AI generation and reviews images, receipts, invoices, and PDFs
+          for visible edits. Each report explains what the analysis found.
         </p>
 
         {/* CTA buttons */}
@@ -192,8 +192,9 @@ export default function HomePage() {
                 Verify right from your browser
               </h2>
               <p className="font-body text-faint leading-relaxed">
-                  Click TrustLens, drag around the area you want to review, and submit the crop.
-                  To review the original web image, right-click it and choose Check with TrustLens.
+                Click the TrustLens icon, drag over a photo, then choose <strong>Analyze</strong>.
+                You’ll see a verdict and up to two reasons right on the page.
+                To review the original, right-click the image and choose Check with TrustLens.
               </p>
             </div>
           </div>
@@ -215,9 +216,8 @@ export default function HomePage() {
           <div className="flex flex-col sm:flex-row items-center gap-4">
             <a
               id="extension-download-btn"
-              href="https://github.com/ShreyasMegharaj/TrustLens-/archive/refs/heads/main.zip"
-              target="_blank"
-              rel="noopener noreferrer"
+              href="/TrustLens-extension.zip"
+              download
               className="btn-primary px-8 py-3.5 text-base"
             >
               <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">

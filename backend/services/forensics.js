@@ -7,7 +7,7 @@ const sharp = require("sharp");
 const { GoogleGenerativeAI, GoogleGenerativeAIResponseError, SchemaType } = require("@google/generative-ai");
 const { GoogleAIFileManager } = require("@google/generative-ai/server");
 
-const MAX_PIXELS = 30_000_000;
+const MAX_PIXELS = 40_000_000;
 const MODEL = process.env.GEMINI_VISION_MODEL?.trim() || "gemini-3.6-flash";
 const FALLBACK_MODEL = process.env.GEMINI_VISION_FALLBACK_MODEL?.trim() ?? "gemini-3.5-flash-lite";
 const ML_URL = (process.env.ML_SERVICE_URL || "http://localhost:5001").replace(/\/+$/, "");
@@ -126,7 +126,7 @@ async function prepareMedia(file) {
     return { buffer, mimeType };
   } catch (error) {
     if (error.status) throw error;
-    throw reviewError(422, "The image is unreadable, mislabeled, or exceeds 30 megapixels.");
+    throw reviewError(422, "The image is unreadable, mislabeled, or exceeds 40 megapixels.");
   }
 }
 
@@ -215,31 +215,34 @@ Use NO_CLEAR_SIGNS only when a document or photo-like subject is clear enough to
   }
 }
 
-async function measureCompression(file, source) {
+async function analyzeImage({ buffer, mimeType }, source) {
+  if (!mimeType.startsWith("image/")) return null;
   const form = new FormData();
-  form.append("file", file.buffer, { filename: file.originalname, contentType: "image/jpeg" });
+  form.append("file", buffer, { filename: "image", contentType: mimeType });
   form.append("source", source);
-  const { data } = await axios.post(`${ML_URL}/analyze/document`, form, {
+  const { data } = await axios.post(`${ML_URL}/analyze/image`, form, {
     headers: form.getHeaders(),
-    timeout: 22_000,
+    timeout: 30_000,
   });
-  if (data?.analysisMode !== "compression_only" || !Number.isFinite(data.ela_score)) {
-    throw new Error("Compression measurements are unavailable");
+  if (data?.analysisMode === "compression_only" && Number.isFinite(data.ela_score)) return data;
+  if (data?.analysisMode !== "image_origin" || !["REAL", "FAKE", "INCONCLUSIVE"].includes(data.verdict) ||
+      typeof data.label !== "string" || !data.label || typeof data.report !== "string" || !data.report) {
+    throw new Error("Invalid image analysis response");
   }
   return data;
 }
 
 async function analyzeEvidence(file, source) {
   const media = await prepareMedia(file);
-  const [visual, compression] = await Promise.allSettled([
+  const [visual, image] = await Promise.allSettled([
     reviewVisually(media, source),
-    media.mimeType === "image/jpeg" && source !== "screenshot" ? measureCompression(file, source) : null,
+    analyzeImage(media, source),
   ]);
-  if (compression.status === "rejected") {
-    console.warn("[Verify] JPEG measurements unavailable:", compression.reason.code || compression.reason.name);
+  if (image.status === "rejected") {
+    console.warn("[Verify] Image analysis unavailable:", image.reason.code || image.reason.name);
   }
   const vision = visual.value;
-  const ml = compression.value;
+  const ml = image.value;
   const failure = visual.status === "rejected" ? visionFailure(visual.reason) : null;
   if (failure) {
     console.warn("[Verify] Visual review failed:", failure, visual.reason.status || "");
@@ -249,6 +252,25 @@ async function analyzeEvidence(file, source) {
     }
   }
   const possible = vision?.assessment === "POSSIBLE_MANIPULATION";
+  // The photo classifier is independent of the localized visual edit check.
+  // Its classes do not apply to documents, illustrations, or mixed content.
+  if (ml?.analysisMode === "image_origin" && (!vision || vision.mediaKind === "PHOTO_LIKE")) {
+    const warnEdit = possible && ml.verdict !== "FAKE";
+    const report = [ml.report];
+    if (possible) report.push("Visual review also found a possible edit. Check the observations below.");
+    if (!vision) report.push("Visual review for localized edits was unavailable.");
+    return {
+      verdict: warnEdit ? "SUSPICIOUS" : ml.verdict,
+      label: warnEdit ? "Possible manipulation" : ml.label,
+      riskLevel: possible ? "MEDIUM" : null,
+      confidenceScore: null,
+      reviewVersion: 3,
+      analysisMode: "image_origin",
+      observations: vision?.observations || [],
+      claudeReport: report.join(" "),
+      mlRawResponse: { vision: vision || null, ml },
+    };
+  }
   const clear = vision?.assessment === "NO_CLEAR_SIGNS";
   const verdict = possible ? "SUSPICIOUS" : clear ? "CLEAN" : "INCONCLUSIVE";
   const label = possible ? "Possible manipulation" : clear ? "No clear signs of manipulation" :
@@ -261,9 +283,12 @@ async function analyzeEvidence(file, source) {
   const limitation = source === "screenshot"
     ? "A screenshot only shows the captured view. The original file is needed to examine its provenance."
     : "Visual appearance alone cannot establish authenticity or AI authorship.";
-  const claudeReport = vision
+  let claudeReport = vision
     ? [LIMITATIONS[vision.mediaKind] || summary, limitation].join(" ")
     : `${VISION_FAILURES[failure][0]} JPEG measurements alone cannot establish whether an image was generated or edited.`;
+  if (vision?.mediaKind === "PHOTO_LIKE" && media.mimeType.startsWith("image/")) {
+    claudeReport += " The image origin estimate was unavailable.";
+  }
 
   return {
     verdict,

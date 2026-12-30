@@ -1,82 +1,66 @@
 'use strict';
 
-const DEFAULTS = {
+const LOCAL = {
+  backendUrl: 'http://localhost:5000/api',
+  mlServiceUrl: 'http://localhost:5001',
+  websiteUrl: 'http://localhost:5173',
+};
+const HOSTED = {
   backendUrl: 'https://trustlens-backend-75mv.onrender.com/api',
   mlServiceUrl: 'https://trustlens-ml-cm23.onrender.com',
   websiteUrl: 'https://frontend-gilt-pi-88.vercel.app',
 };
-
-const imageExtensions = {
-  'image/jpeg': 'jpg',
-  'image/png': 'png',
-  'image/webp': 'webp',
-  'image/bmp': 'bmp',
-  'image/tiff': 'tiff',
-};
 const get = (id) => document.getElementById(id);
-const image = get('sourceImage');
+const capture = get('capture');
 const surface = get('surface');
+const image = get('sourceImage');
 const selection = get('selection');
-const coordinateInputs = {
-  x: get('cropX'), y: get('cropY'), width: get('cropWidth'), height: get('cropHeight'),
-};
-let settings;
-let sourceFile;
+const toolbar = get('toolbar');
+const review = get('review');
+const fields = { x: get('cropX'), y: get('cropY'), width: get('cropWidth'), height: get('cropHeight') };
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const bounds = () => ({ x: 0, y: 0, width: image.naturalWidth, height: image.naturalHeight });
+const size = (box) => box.width + ' × ' + box.height + ' px';
+let settings, sourceFile, crop, drag, previewUrl, request;
 let screenshot = false;
-let crop;
-let drag;
-let submission;
-let previewUrl;
 
-function showEditor() {
-  get('review').hidden = true;
-  get('editor').hidden = false;
+function dismiss() {
+  request?.abort();
+  if (window.parent === window) window.close();
+  else window.parent.postMessage('trustlens-close', '*');
 }
 
-function showReview(title, status = '') {
-  get('editor').hidden = true;
-  get('review').hidden = false;
-  get('reviewTitle').textContent = title;
-  get('status').textContent = status;
-  for (const id of ['result', 'reviewError', 'history', 'retry', 'edit']) get(id).hidden = true;
-}
-
-function showError(error) {
-  showReview(error.code?.startsWith('VISION_') ? 'Visual review unavailable' : 'Unable to complete review');
-  get('reviewError').textContent = error.message;
-  get('reviewError').hidden = false;
-  get('retry').hidden = !submission || error.retryable === false || (error.status >= 400 && error.status < 500);
-  get('edit').hidden = !sourceFile;
-}
-
-function normalizedUrl(value) {
+function normalize(key, value) {
   const url = new URL(value);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error('Enter an HTTP or HTTPS address without credentials, a query, or a fragment.');
+    throw new Error('Use an HTTP or HTTPS address without credentials, query, or fragment.');
   }
-  return url.href.replace(/\/+$/, '');
+  const address = url.href.replace(/\/+$/, '');
+  return key === 'backendUrl' && !address.endsWith('/api') ? address + '/api' : address;
 }
 
-function updateLinks() {
-  get('openSite').href = settings.websiteUrl;
-  get('history').href = `${settings.websiteUrl}/history`;
+function fillSettings(values) {
+  for (const key of Object.keys(LOCAL)) get(key).value = values[key];
 }
 
-get('settingsButton').addEventListener('click', () => {
+document.querySelectorAll('.close').forEach(button => button.addEventListener('click', dismiss));
+document.querySelectorAll('[data-cancel]').forEach(button => button.addEventListener('click', () => button.closest('dialog').close()));
+document.querySelectorAll('.settings-button').forEach(button => button.addEventListener('click', () => {
   if (!settings) return;
-  for (const key of Object.keys(DEFAULTS)) get(key).value = settings[key];
+  fillSettings(settings);
   get('settingsError').hidden = true;
+  get('openSite').href = settings.websiteUrl;
   get('settings').showModal();
-});
-get('cancelSettings').addEventListener('click', () => get('settings').close());
-get('settingsForm').addEventListener('submit', async (event) => {
+}));
+for (const [id, values] of [['local', LOCAL], ['hosted', HOSTED]]) {
+  get(id).addEventListener('click', () => fillSettings(values));
+}
+get('settingsForm').addEventListener('submit', async event => {
   event.preventDefault();
   try {
-    const updated = Object.fromEntries(Object.keys(DEFAULTS).map((key) => [key, normalizedUrl(get(key).value)]));
-    if (!updated.backendUrl.endsWith('/api')) updated.backendUrl += '/api';
+    const updated = Object.fromEntries(Object.keys(LOCAL).map(key => [key, normalize(key, get(key).value)]));
     await chrome.storage.sync.set(updated);
     settings = updated;
-    updateLinks();
     get('settings').close();
   } catch (error) {
     get('settingsError').textContent = error.message;
@@ -84,43 +68,77 @@ get('settingsForm').addEventListener('submit', async (event) => {
   }
 });
 
-const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-const imageBounds = () => ({ x: 0, y: 0, width: image.naturalWidth, height: image.naturalHeight });
+// All crop coordinates are in the original bitmap, including at non-100% browser zoom.
+function position(element, x, y) {
+  element.style.left = clamp(Math.round(x), 12, innerWidth - element.offsetWidth - 12) + 'px';
+  element.style.top = clamp(Math.round(y), 12, innerHeight - element.offsetHeight - 12) + 'px';
+}
+
+function layout() {
+  const panel = review.hidden ? toolbar : review;
+  if (panel.hidden || drag) return;
+  const w = panel.offsetWidth, h = panel.offsetHeight;
+  const center = (innerWidth - w) / 2;
+  if (!crop) {
+    const top = panel === review ? (innerHeight - h) / 2 : screenshot ? 20 : innerHeight - h - 24;
+    return position(panel, center, top);
+  }
+  const rect = selection.getBoundingClientRect();
+  const x = rect.left + (rect.width - w) / 2;
+  const y = rect.top + (rect.height - h) / 2;
+  const gap = 16;
+  const below = innerHeight - rect.bottom >= h + gap + 12;
+  const above = rect.top >= h + gap + 12;
+  if (panel === review || !(below || above)) {
+    if (innerWidth - rect.right >= w + gap + 12) return position(panel, rect.right + gap, y);
+    if (rect.left >= w + gap + 12) return position(panel, rect.left - w - gap, y);
+  }
+  if (below) return position(panel, x, rect.bottom + gap);
+  if (above) return position(panel, x, rect.top - gap - h);
+  // A full-screen selection has no free margin. The controls are never part of the crop.
+  position(panel, x, panel === toolbar ? innerHeight - h - 20 : y);
+}
+const resize = new ResizeObserver(layout);
+resize.observe(toolbar);
+resize.observe(review);
+window.addEventListener('resize', layout);
 
 function setCrop(next) {
   crop = next;
-  selection.hidden = !next;
-  get('clearCrop').disabled = !next;
-  get('analyze').disabled = !next;
-
-  if (next) {
-    const bounds = imageBounds();
-    selection.style.left = `${100 * next.x / bounds.width}%`;
-    selection.style.top = `${100 * next.y / bounds.height}%`;
-    selection.style.width = `${100 * next.width / bounds.width}%`;
-    selection.style.height = `${100 * next.height / bounds.height}%`;
+  selection.hidden = !crop;
+  capture.classList.toggle('selected', !!crop);
+  get('instructions').hidden = !screenshot || !!crop;
+  get('fullImage').hidden = !screenshot || !!crop;
+  get('clearCrop').hidden = get('dimensions').hidden = !crop;
+  get('analyze').hidden = get('uploadNote').hidden = screenshot && !crop;
+  if (crop) {
+    const { width, height } = bounds();
+    Object.assign(selection.style, {
+      left: 100 * crop.x / width + '%', top: 100 * crop.y / height + '%',
+      width: 100 * crop.width / width + '%', height: 100 * crop.height / height + '%',
+    });
+    selection.classList.toggle('small', selection.offsetWidth < 48 || selection.offsetHeight < 48);
+    get('pixels').textContent = size(crop);
   }
-  for (const [key, input] of Object.entries(coordinateInputs)) {
-    input.value = next?.[key] ?? '';
-  }
+  layout();
 }
 
-get('fullImage').addEventListener('click', () => setCrop(imageBounds()));
-get('clearCrop').addEventListener('click', () => setCrop(undefined));
-for (const [key, input] of Object.entries(coordinateInputs)) {
-  input.addEventListener('change', () => {
-    const bounds = imageBounds();
-    const next = { ...(crop || bounds) };
-    if (Number.isFinite(input.valueAsNumber)) next[key] = Math.round(input.valueAsNumber);
-    next.x = clamp(next.x, 0, bounds.width - 1);
-    next.y = clamp(next.y, 0, bounds.height - 1);
-    next.width = clamp(next.width, 1, bounds.width - next.x);
-    next.height = clamp(next.height, 1, bounds.height - next.y);
-    setCrop(next);
-  });
-}
+get('fullImage').addEventListener('click', () => setCrop(bounds()));
+get('clearCrop').addEventListener('click', () => setCrop(null));
+get('dimensions').addEventListener('click', () => {
+  for (const [key, field] of Object.entries(fields)) field.value = crop[key];
+  get('coordinates').showModal();
+});
+get('cropForm').addEventListener('submit', event => {
+  event.preventDefault();
+  const { width, height } = bounds();
+  const x = clamp(fields.x.valueAsNumber, 0, width - 1);
+  const y = clamp(fields.y.valueAsNumber, 0, height - 1);
+  setCrop({ x, y, width: clamp(fields.width.valueAsNumber, 1, width - x), height: clamp(fields.height.valueAsNumber, 1, height - y) });
+  get('coordinates').close();
+});
 
-function imagePoint(event) {
+function pixel(event) {
   const rect = image.getBoundingClientRect();
   return {
     x: Math.round(clamp((event.clientX - rect.left) / rect.width, 0, 1) * image.naturalWidth),
@@ -128,65 +146,75 @@ function imagePoint(event) {
   };
 }
 
-surface.addEventListener('pointerdown', (event) => {
-  if (!screenshot || drag || event.button !== 0) return;
+surface.addEventListener('pointerdown', event => {
+  if (!screenshot || drag || event.button !== 0 || !review.hidden) return;
   drag = {
-    id: event.pointerId, start: imagePoint(event), original: crop,
-    corner: event.target.dataset.corner, move: event.target === selection,
+    id: event.pointerId, start: pixel(event), original: crop,
+    edge: event.target.dataset.edge, move: event.target === selection,
   };
+  toolbar.hidden = true;
   surface.setPointerCapture(event.pointerId);
   event.preventDefault();
 });
 
 function updateDrag(event) {
   if (drag?.id !== event.pointerId) return;
-  const { start, original, corner, move } = drag;
-  const point = imagePoint(event);
-  const dx = point.x - start.x;
-  const dy = point.y - start.y;
-  const bounds = imageBounds();
-
-  if (corner) {
+  const { start, original, edge, move } = drag;
+  const point = pixel(event);
+  const dx = point.x - start.x, dy = point.y - start.y;
+  const frame = bounds();
+  if (edge) {
     let { x, y, width, height } = original;
-    const right = x + width;
-    const bottom = y + height;
-    if (corner.endsWith('w')) x = clamp(x + dx, 0, right - 1);
-    if (corner.startsWith('n')) y = clamp(y + dy, 0, bottom - 1);
-    width = corner.endsWith('w') ? right - x : clamp(width + dx, 1, bounds.width - x);
-    height = corner.startsWith('n') ? bottom - y : clamp(height + dy, 1, bounds.height - y);
+    const right = x + width, bottom = y + height;
+    if (edge.includes('w')) x = clamp(x + dx, 0, right - 1);
+    if (edge.includes('n')) y = clamp(y + dy, 0, bottom - 1);
+    width = edge.includes('e') ? clamp(width + dx, 1, frame.width - x) : right - x;
+    height = edge.includes('s') ? clamp(height + dy, 1, frame.height - y) : bottom - y;
     setCrop({ x, y, width, height });
   } else if (move) {
     setCrop({
-      ...original,
-      x: clamp(original.x + dx, 0, bounds.width - original.width),
-      y: clamp(original.y + dy, 0, bounds.height - original.height),
+      ...original, x: clamp(original.x + dx, 0, frame.width - original.width),
+      y: clamp(original.y + dy, 0, frame.height - original.height),
     });
   } else if (dx && dy) {
     setCrop({ x: Math.min(start.x, point.x), y: Math.min(start.y, point.y), width: Math.abs(dx), height: Math.abs(dy) });
   } else {
     setCrop(original);
   }
+  get('sizeTag').hidden = !crop;
+  if (crop) {
+    get('sizeTag').textContent = size(crop);
+    position(get('sizeTag'), event.clientX + 16, event.clientY + 16);
+  }
 }
 
+function endDrag(cancel) {
+  const { id, original } = drag;
+  drag = null;
+  if (surface.hasPointerCapture(id)) surface.releasePointerCapture(id);
+  get('sizeTag').hidden = true;
+  toolbar.hidden = false;
+  setCrop(cancel ? original : crop);
+}
 surface.addEventListener('pointermove', updateDrag);
-surface.addEventListener('pointerup', (event) => {
-  updateDrag(event);
-  if (drag?.id === event.pointerId) drag = undefined;
-});
-surface.addEventListener('lostpointercapture', (event) => {
+surface.addEventListener('pointerup', event => {
   if (drag?.id !== event.pointerId) return;
-  setCrop(drag.original);
-  drag = undefined;
+  updateDrag(event);
+  endDrag(false);
 });
-document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || get('settings').open || get('editor').hidden || !screenshot) return;
-  if (drag) {
-    const { id, original } = drag;
-    drag = undefined;
-    surface.releasePointerCapture(id);
-    setCrop(original);
-  } else {
-    setCrop(undefined);
+surface.addEventListener('lostpointercapture', event => {
+  if (drag?.id === event.pointerId) endDrag(true);
+});
+document.addEventListener('keydown', event => {
+  if (document.querySelector('dialog[open]') || event.repeat) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    if (drag) endDrag(true);
+    else dismiss();
+  }
+  if (event.key === 'Enter' && !toolbar.hidden && !get('analyze').hidden && !event.target.closest('button')) {
+    event.preventDefault();
+    get('analyze').click();
   }
 });
 
@@ -197,167 +225,190 @@ async function cropFile() {
   canvas.width = width;
   canvas.height = height;
   canvas.getContext('2d').drawImage(image, x, y, width, height, 0, 0, width, height);
-  const png = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-  if (!png) throw new Error('Could not save this crop. Try selecting a smaller area.');
+  const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+  if (!png) throw new Error('Could not save this crop. Select a smaller area.');
   return new File([png], 'screenshot-crop.png', { type: png.type });
 }
 
-async function upload(url, file, source, timeout) {
+async function upload(url, file, timeout, signal) {
   const form = new FormData();
   form.append('file', file);
-  form.append('source', source);
-  const response = await fetch(url, { method: 'POST', body: form, signal: AbortSignal.timeout(timeout) });
+  form.append('source', screenshot ? 'screenshot' : 'web_image');
+  const response = await fetch(url, { method: 'POST', body: form, signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error(data.error || `Review service returned HTTP ${response.status}.`);
+    const error = new Error(data.error || 'The review service returned HTTP ' + response.status + '.');
     error.status = response.status;
-    error.code = data.code;
     error.retryable = data.retryable;
     throw error;
   }
-  if (!['visual_review', 'compression_only'].includes(data.analysisMode)) {
-    throw new Error('The connected analysis service needs the current TrustLens backend release.');
+  if (!['image_origin', 'visual_review', 'compression_only'].includes(data.analysisMode)) {
+    throw new Error('Update the connected TrustLens service to review this image.');
   }
   return data;
 }
 
-async function analyze(file) {
-  const source = screenshot ? 'screenshot' : 'web_image';
+async function analyze(file, signal) {
+  const { backendUrl, mlServiceUrl } = settings;
   try {
-    return await upload(`${settings.backendUrl}/verify`, file, source, 150_000);
+    return await upload(backendUrl + '/verify', file, 150_000, signal);
   } catch (error) {
-    if (screenshot || !/\.jpe?g$/i.test(file.name) || (error.status > 0 && error.status < 500)) throw error;
+    if (signal.aborted || !/\.(jpe?g|png|webp)$/i.test(file.name) || (error.status >= 400 && error.status < 500)) throw error;
     try {
-      return await upload(`${settings.mlServiceUrl}/analyze/document`, file, source, 30_000);
+      return await upload(mlServiceUrl + '/analyze/image', file, 30_000, signal);
     } catch {
       throw error;
     }
   }
 }
 
-function renderResult(data) {
-  showReview(data.label || 'Inconclusive');
-  get('report').textContent = data.claudeReport || data.report || '';
-  const findings = (data.observations || []).map(({ location, finding }) => {
-    const item = document.createElement('li');
-    item.textContent = `${location} · ${finding}`;
-    return item;
-  });
-  get('findings').replaceChildren(...findings);
-  get('findings').hidden = findings.length === 0;
+function showEditor() {
+  review.hidden = true;
+  capture.hidden = toolbar.hidden = false;
+  capture.classList.remove('in-review');
+  setCrop(crop);
+}
 
-  const measurements = Object.entries(data.ela_details || {}).filter(([, value]) => Number.isFinite(value));
-  get('signalList').replaceChildren(...measurements.flatMap(([name, value]) => {
-    const term = document.createElement('dt');
-    const description = document.createElement('dd');
-    term.textContent = name.replaceAll('_', ' ');
-    description.textContent = value.toFixed(3);
-    return [term, description];
+function showReview(state, title, description, reasons = []) {
+  capture.classList.add('in-review');
+  toolbar.hidden = true;
+  review.dataset.state = state;
+  get('reviewTitle').textContent = title;
+  get('status').textContent = description;
+  get('findings').replaceChildren(...reasons.map(reason => {
+    const li = document.createElement('li');
+    li.textContent = reason;
+    return li;
   }));
-  get('signals').hidden = measurements.length === 0;
-  get('signals').open = false;
-  get('result').hidden = false;
-  get('history').hidden = false;
-  get('edit').hidden = false;
+  get('findings').hidden = !reasons.length;
+  get('reviewError').hidden = true;
+  get('retry').hidden = true;
+  get('done').hidden = state === 'busy';
+  get('edit').hidden = !sourceFile;
+  get('edit').textContent = state === 'busy' ? 'Cancel' : screenshot ? 'Adjust area' : 'Back to image';
+  review.querySelector('.settings-button').hidden = state === 'busy' || !settings;
+  review.hidden = false;
+  layout();
 }
 
-async function submit(file) {
-  submission = file;
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
-  previewUrl = URL.createObjectURL(file);
-  get('reviewImage').src = previewUrl;
-  get('reviewImage').hidden = false;
-  showReview('Reviewing evidence', 'Waiting for the analysis service…');
-  try {
-    renderResult(await analyze(file));
-  } catch (error) {
-    showError(error.name === 'TimeoutError' ? new Error('The analysis service timed out. You can retry this selection.') : error);
+function showError(error) {
+  showReview('error', 'Couldn’t analyze', '');
+  let message = error.message;
+  if (error.name === 'TimeoutError') message = 'The service took too long. Try this selection again.';
+  if (error instanceof TypeError && /fetch/i.test(message)) message = 'Can’t reach TrustLens. Check your connection and the service addresses in Settings.';
+  get('reviewError').textContent = message;
+  get('reviewError').hidden = false;
+  get('retry').hidden = !sourceFile || error.retryable === false || (error.status >= 400 && error.status < 500);
+  get('done').hidden = !get('retry').hidden;
+  layout();
+}
+
+function renderResult(data) {
+  const isPhoto = data.analysisMode === 'image_origin';
+  const verdict = data.verdict;
+  const observations = (data.observations || []).filter(item => item?.finding).map(item =>
+    [item.location, item.finding].filter(Boolean).join(' — '));
+  const reasons = Array.isArray(data.reasons) ? data.reasons.filter(text => typeof text === 'string' && text.trim()) : [];
+  const summary = (data.claudeReport || data.report || '').split(/(?<=[.!?])\s+/)[0];
+  let title = 'Unsure', state = 'unsure', description = 'Origin inconclusive';
+  if (isPhoto && (verdict === 'REAL' || verdict === 'FAKE')) {
+    const real = verdict === 'REAL';
+    state = real ? 'real' : 'fake';
+    title = real ? 'Real' : 'Fake';
+    description = real ? 'Likely a camera photo' : 'Likely AI-generated';
+    if (!reasons.length && summary) reasons.push(summary);
+  } else if (verdict === 'SUSPICIOUS' || verdict === 'TAMPERED') {
+    description = 'Possible edit detected';
+  } else if (verdict === 'CLEAN') {
+    description = 'Visual check only';
+    reasons.push('No clear edits stood out, but this check can’t establish how the image was made.');
   }
+  if (observations.length) reasons.splice(isPhoto && reasons.length ? 1 : 0, 0, ...observations);
+  if (!reasons.length) reasons.push(summary || 'There isn’t enough evidence to identify the source.');
+  if (screenshot && title === 'Unsure' && reasons.length === 1) {
+    reasons.push('Try a larger area with just one photo, or check the original image.');
+  }
+  showReview(state, title, description, [...new Set(reasons)].slice(0, 2));
 }
 
-get('analyze').addEventListener('click', async () => {
-  get('analyze').disabled = true;
-  submission = undefined;
+async function submit() {
+  if (request || !sourceFile || (screenshot && !crop)) return;
+  const controller = new AbortController();
+  request = controller;
+  get('preview').hidden = true;
+  showReview('busy', 'Analyzing…', screenshot ? 'Checking the selected area' : 'Checking the original image');
   try {
-    await submit(screenshot ? await cropFile() : sourceFile);
+    const file = screenshot ? await cropFile() : sourceFile;
+    if (controller.signal.aborted) return;
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = URL.createObjectURL(file);
+    get('reviewImage').src = previewUrl;
+    get('preview').hidden = false;
+    const data = await analyze(file, controller.signal);
+    if (!controller.signal.aborted) renderResult(data);
   } catch (error) {
-    showError(error);
+    if (!controller.signal.aborted) showError(error);
   } finally {
-    get('analyze').disabled = screenshot && !crop;
+    if (request === controller) request = null;
   }
+}
+
+get('analyze').addEventListener('click', submit);
+get('retry').addEventListener('click', submit);
+get('edit').addEventListener('click', () => {
+  request?.abort();
+  request = null;
+  showEditor();
 });
-get('retry').addEventListener('click', () => void submit(submission));
-get('edit').addEventListener('click', showEditor);
+
+async function originalImage(imageUrl) {
+  const url = new URL(imageUrl);
+  if (!['http:', 'https:', 'data:', 'blob:'].includes(url.protocol)) {
+    throw new Error('Use the toolbar icon to select this image instead.');
+  }
+  let response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+    if (!response.ok) throw new Error();
+  } catch {
+    throw new Error('Couldn’t open the original. Click TrustLens on the page to select it.');
+  }
+  const blob = await response.blob();
+  const formats = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/bmp': 'bmp', 'image/tiff': 'tiff' };
+  const ext = formats[blob.type] || url.pathname.match(/\.(jpe?g|png|webp|bmp|tiff)$/i)?.[1];
+  if (!ext) throw new Error('Unsupported file type. Use the toolbar icon to select this image instead.');
+  return new File([blob], 'web-image.' + ext, { type: blob.type });
+}
 
 async function init() {
-  showReview('Preparing capture');
-  get('reviewImage').hidden = true;
   const id = window.location.hash.slice(1);
-  const [capture, saved] = await Promise.all([
-    chrome.runtime.sendMessage({ type: 'open-capture', id }),
-    chrome.storage.sync.get(DEFAULTS),
-  ]);
-  settings = Object.fromEntries(Object.keys(DEFAULTS).map((key) => {
-    try { return [key, normalizedUrl(saved[key])]; }
-    catch { return [key, DEFAULTS[key]]; }
+  const data = await chrome.runtime.sendMessage({ type: 'open-capture', id });
+  if (!data) {
+    if (window.parent !== window) return dismiss();
+    throw new Error('This capture has expired. Return to the page and click TrustLens again.');
+  }
+  const saved = await chrome.storage.sync.get(LOCAL);
+  settings = Object.fromEntries(Object.keys(LOCAL).map(key => {
+    try { return [key, normalize(key, saved[key])]; }
+    catch { return [key, LOCAL[key]]; }
   }));
-  if (!settings.backendUrl.endsWith('/api')) settings.backendUrl += '/api';
-  updateLinks();
-  if (!capture) throw new Error('This capture has expired. Return to the page and click TrustLens for a fresh screenshot.');
-  if (Number.isInteger(capture.sourceTabId)) {
-    const back = get('backToPage');
-    back.hidden = false;
-    back.addEventListener('click', async () => {
-      try {
-        const sourceTab = await chrome.tabs.update(capture.sourceTabId, { active: true });
-        await chrome.windows.update(sourceTab.windowId, { focused: true });
-      } catch {
-        get('pageNotice').textContent = 'The original tab is no longer open.';
-        get('pageNotice').hidden = false;
-        back.hidden = true;
-      }
-    });
-  }
-  if (capture.error) throw new Error(capture.error);
+  if (data.error) throw new Error(data.error);
 
-  screenshot = Boolean(capture.dataUrl);
-  let response;
-  if (screenshot) {
-    response = await fetch(capture.dataUrl);
-  } else {
-    const target = new URL(capture.imageUrl);
-    if (!['http:', 'https:', 'data:', 'blob:'].includes(target.protocol)) {
-      throw new Error('This image address cannot be opened. Use a screenshot crop to review it.');
-    }
-    try {
-      response = await fetch(target, { signal: AbortSignal.timeout(20_000) });
-    } catch {
-      throw new Error('Could not open the original image. Use a screenshot crop to review it.');
-    }
+  screenshot = !!data.dataUrl;
+  if (!screenshot) {
+    showReview('busy', 'Opening image…', 'Preparing the original for review');
+    capture.classList.add('original');
   }
-  if (!response.ok) throw new Error('Could not open the original image. Use a screenshot crop to review it.');
-  const blob = await response.blob();
-  const extension = imageExtensions[blob.type] || new URL(capture.imageUrl || 'https://example.invalid').pathname
-    .match(/\.(jpe?g|png|webp|bmp|tiff)$/i)?.[1];
-  if (!extension) throw new Error('This image format is unsupported. Use a screenshot crop to review it.');
-  const file = new File([blob], screenshot ? 'screenshot.png' : `web-image.${extension}`, { type: blob.type });
+  get('uploadNote').textContent = screenshot ? 'Only the selected area is sent for analysis.' : 'Analyze sends the original image for review.';
+  const file = screenshot
+    ? new File([await (await fetch(data.dataUrl)).blob()], 'screenshot.png', { type: 'image/png' })
+    : await originalImage(data.imageUrl);
   image.src = URL.createObjectURL(file);
   await image.decode();
   sourceFile = file;
-  get('originalSize').textContent = `${image.naturalWidth} × ${image.naturalHeight} px`;
-  if (screenshot) {
-    surface.classList.add('croppable');
-  } else {
-    get('editorTitle').textContent = 'Review web image';
-    get('instructions').textContent = 'Preview the original image before sending it for review.';
-    get('cropActions').hidden = true;
-    get('coordinates').hidden = true;
-    get('analyze').textContent = 'Analyze image';
-    get('analyze').disabled = false;
-    get('uploadNote').textContent = 'TrustLens uploads the original image when you choose Analyze image.';
-    get('edit').textContent = 'Back to image';
-  }
+  get('originalSize').textContent = 'Full view · ' + size(bounds());
   showEditor();
+  if (window.parent !== window) window.focus();
 }
 
 init().catch(showError);

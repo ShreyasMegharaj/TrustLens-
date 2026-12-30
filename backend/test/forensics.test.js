@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
-const { before, test } = require("node:test");
+const { before, beforeEach, test } = require("node:test");
+const axios = require("axios");
 const sharp = require("sharp");
 const { GoogleGenerativeAI, GoogleGenerativeAIResponseError } = require("@google/generative-ai");
 
@@ -23,6 +24,17 @@ const localEdit = {
   ordinaryCausePlausible: false,
 };
 
+beforeEach((context) => {
+  context.mock.method(axios, "post", async () => ({
+    data: {
+      analysisMode: "image_origin",
+      verdict: "FAKE",
+      label: "Likely AI-generated",
+      report: "The image model found patterns typical of generated images.",
+    },
+  }));
+});
+
 function stubGemini(context, generate) {
   return context.mock.method(GoogleGenerativeAI.prototype, "getGenerativeModel", (options) => ({
     generateContent: async (parts) => {
@@ -43,13 +55,61 @@ for (const mediaKind of ["RENDER_OR_ILLUSTRATION", "MIXED_MEDIA"]) {
   });
 }
 
-test("a plausible ordinary cause does not support a warning on a photo upload", async (context) => {
+test("a plausible ordinary cause does not support a warning when image analysis is offline", async (context) => {
+  axios.post.mock.mockImplementation(async () => { throw new Error("offline"); });
   stubGemini(context, () => ({
     mediaKind: "PHOTO_LIKE",
     assessment: "POSSIBLE_MANIPULATION",
     observations: [{ ...localEdit, ordinaryCausePlausible: true }],
   }));
   assert.equal((await analyzeEvidence(image, "upload")).verdict, "INCONCLUSIVE");
+});
+
+test("a clean visual review cannot clear an AI prediction on a PNG", async (context) => {
+  stubGemini(context, () => ({ mediaKind: "PHOTO_LIKE", assessment: "NO_CLEAR_SIGNS", observations: [] }));
+  const result = await analyzeEvidence(image, "upload");
+  assert.equal(result.verdict, "FAKE");
+  assert.equal(result.label, "Likely AI-generated");
+  assert.equal(result.confidenceScore, null);
+  assert.match(axios.post.mock.calls[0].arguments[0], /\/analyze\/image$/);
+});
+
+test("the local detector can review a web image during a vision outage", async (context) => {
+  stubGemini(context, () => { throw new Error("offline"); });
+  const result = await analyzeEvidence(image, "web_image");
+  assert.equal(result.verdict, "FAKE");
+  assert.equal(result.analysisMode, "image_origin");
+  assert.match(result.claudeReport, /unavailable/);
+});
+
+test("a camera prediction preserves a specific warning about a local edit", async (context) => {
+  axios.post.mock.mockImplementation(async () => ({
+    data: { analysisMode: "image_origin", verdict: "REAL", label: "Likely real photo", report: "Likely a photo." },
+  }));
+  stubGemini(context, () => ({
+    mediaKind: "PHOTO_LIKE", assessment: "POSSIBLE_MANIPULATION", observations: [localEdit],
+  }));
+  const result = await analyzeEvidence(image, "upload");
+  assert.equal(result.verdict, "SUSPICIOUS");
+  assert.equal(result.observations.length, 1);
+});
+
+test("a screenshot of a photo receives an origin estimate with the screenshot source", async (context) => {
+  stubGemini(context, () => ({ mediaKind: "PHOTO_LIKE", assessment: "NO_CLEAR_SIGNS", observations: [] }));
+  const result = await analyzeEvidence(image, "screenshot");
+  assert.equal(result.verdict, "FAKE");
+  assert.equal(result.analysisMode, "image_origin");
+  assert.match(axios.post.mock.calls[0].arguments[1].getBuffer().toString(), /name="source"\r\n\r\nscreenshot/);
+});
+
+test("document screenshots keep their visual review and PDFs skip the photo classifier", async (context) => {
+  stubGemini(context, () => ({ mediaKind: "DOCUMENT", assessment: "NO_CLEAR_SIGNS", observations: [] }));
+  const result = await analyzeEvidence(image, "screenshot");
+  assert.equal(result.analysisMode, "visual_review");
+  assert.equal(result.verdict, "CLEAN");
+  assert.equal(axios.post.mock.callCount(), 1);
+  await analyzeEvidence({ originalname: "sample.pdf", buffer: Buffer.from("%PDF-1.5\n%%EOF") }, "upload");
+  assert.equal(axios.post.mock.callCount(), 1);
 });
 
 test("a specific unexplained document finding is displayed", async (context) => {
@@ -75,6 +135,7 @@ test("an unavailable model falls back to a request without optional settings", a
 });
 
 test("a rejected key produces a configuration error with no retry", async (context) => {
+  axios.post.mock.mockImplementation(async () => { throw new Error("offline"); });
   const stub = stubGemini(context, () => {
     throw Object.assign(new Error("Invalid API key"), {
       status: 400,
